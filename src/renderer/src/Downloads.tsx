@@ -10,14 +10,75 @@ import {
   ShieldCheck,
   Trash2
 } from 'lucide-react'
-import { folders, type Catalog, type Task } from '../../shared/types'
+import { instanceTitle } from './apps'
+import {
+  folders,
+  downloadPath,
+  downloadTargets,
+  type State,
+  type Catalog,
+  type Task
+} from '../../shared/types'
 import { cleanError, ErrorLine, Modal, TaskRow, formatBytes, type Props } from './components/ui'
+
+function InstancePicker({
+  state,
+  instance,
+  change
+}: {
+  state: State
+  instance?: string
+  change: (name: string) => void
+}) {
+  const targets = downloadTargets(state)
+  const valid = targets.some(({ session }) => session.name === instance)
+  return (
+    <select
+      aria-label="下载实例"
+      disabled={!targets.length}
+      value={valid ? instance : ''}
+      onChange={(e) => change(e.target.value)}
+    >
+      <option value="" disabled>
+        {!targets.length ? '暂无就绪实例' : instance ? '请重新选择实例' : '请选择实例'}
+      </option>
+      {targets.map(({ session }) => (
+        <option key={session.name} value={session.name}>
+          {instanceTitle(state.instances[session.name])}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+function NoInstance({ gotoDashboard }: { gotoDashboard: () => void }) {
+  return (
+    <div className="note">
+      暂无可用实例，请先在工作台启动或重连应用。
+      <button className="link ml-auto" onClick={gotoDashboard}>
+        去工作台 <ArrowRight />
+      </button>
+    </div>
+  )
+}
 
 export function AddDownload({
   state: s,
+  initialInstance,
   finish,
-  close
-}: Omit<Props, 'run'> & { finish: () => void; close: () => void }) {
+  close,
+  gotoDashboard
+}: Omit<Props, 'run'> & {
+  initialInstance?: string
+  finish: () => void
+  close: () => void
+  gotoDashboard: () => void
+}) {
+  const [destination, setDestination] = useState<'model' | 'file'>('model')
+  const [instance, setInstance] = useState(initialInstance || '')
+  const targets = downloadTargets(s)
+  const valid = targets.some(({ session }) => session.name === instance)
+  const model = destination === 'model'
   const [url, setUrl] = useState(''),
     [loading, setLoad] = useState(false),
     [data, setData] = useState<Catalog>(),
@@ -31,17 +92,16 @@ export function AddDownload({
     file = v?.files[index]
   const ext = file?.name.match(/\.[A-Za-z0-9]+$/)?.[0] || ''
   const finalName =
-    name.trim() && ext && !name.trim().toLowerCase().endsWith(ext.toLowerCase())
+    model && name.trim() && ext && !name.trim().toLowerCase().endsWith(ext.toLowerCase())
       ? name.trim() + ext
       : name.trim()
   const dir = folder.trim().replace(/\/+$/, '')
-  const reuse = s.settings.reuse && s.canvas
   function choose(info: Catalog, ver: number, idx: number) {
     setVersion(ver)
     setIndex(idx)
     const item = info.versions[ver].files[idx]
     setName(item.name)
-    setFolder(item.folder || s.settings.defaultFolder)
+    setFolder(model ? item.folder || s.settings.defaultFolder : '')
     setSha(item.sha || '')
   }
   async function parse() {
@@ -59,16 +119,18 @@ export function AddDownload({
     }
   }
   async function submit() {
-    if (!data || !file || !v) return
+    if (!data || !file || !v || !valid) return
     setLoad(true)
     setError('')
     try {
       if (!/^[a-f0-9]{64}$/i.test(sha.trim()) && sha.trim())
         throw Error('请填写完整的 SHA-256，或留空。')
-      if (!finalName.includes('.')) throw Error('请填写含扩展名的文件名。')
+      if (model && !finalName.includes('.')) throw Error('请填写含扩展名的文件名。')
       await window.studio.invoke({
         type: 'enqueue',
+        instance,
         selection: {
+          destination,
           url: url.trim(),
           version: v.id,
           file: file.fileId,
@@ -91,8 +153,30 @@ export function AddDownload({
       close={loading && data ? undefined : close}
       wide
     >
+      {!targets.length && <NoInstance gotoDashboard={gotoDashboard} />}
+      <div className="grid grid-cols-[1fr_1.4fr] gap-3">
+        <label className="field">
+          下载类型
+          <select
+            value={destination}
+            disabled={loading}
+            onChange={(e) => {
+              const next = e.target.value as 'model' | 'file'
+              setDestination(next)
+              setFolder(next === 'model' ? file?.folder || s.settings.defaultFolder : '')
+            }}
+          >
+            <option value="model">模型</option>
+            <option value="file">普通文件</option>
+          </select>
+        </label>
+        <label className="field">
+          下载实例
+          <InstancePicker state={s} instance={instance} change={setInstance} />
+        </label>
+      </div>
       <label className="field">
-        模型链接
+        {model ? '模型链接' : '文件链接'}
         <div className="flex gap-2">
           <input
             autoFocus
@@ -126,36 +210,38 @@ export function AddDownload({
             </div>
             {file.bytes && <strong>{formatBytes(file.bytes)}</strong>}
           </div>
-          <div className="grid grid-cols-[1fr_1.4fr] gap-3">
-            <label className="field min-w-0">
-              模型版本
-              <select value={version} onChange={(e) => choose(data, +e.target.value, 0)}>
-                {data.versions.map((it, i) => (
-                  <option key={i} value={i}>
-                    {it.name} {it.base}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field min-w-0">
-              权重文件
-              <select value={index} onChange={(e) => choose(data, version, +e.target.value)}>
-                {v.files.map((f, i) => (
-                  <option key={i} value={i}>
-                    {f.name || '原始文件'} {f.bytes ? formatBytes(f.bytes) : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+          {(v.id !== undefined || data.versions.length > 1 || v.files.length > 1) && (
+            <div className="grid grid-cols-[1fr_1.4fr] gap-3">
+              <label className="field min-w-0">
+                {model ? '模型版本' : '版本'}
+                <select value={version} onChange={(e) => choose(data, +e.target.value, 0)}>
+                  {data.versions.map((it, i) => (
+                    <option key={i} value={i}>
+                      {it.name} {it.base}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field min-w-0">
+                {model ? '权重文件' : '文件'}
+                <select value={index} onChange={(e) => choose(data, version, +e.target.value)}>
+                  {v.files.map((f, i) => (
+                    <option key={i} value={i}>
+                      {f.name || '原始文件'} {f.bytes ? formatBytes(f.bytes) : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           <div className="grid grid-cols-[1fr_1.4fr] gap-3">
             <label className="field">
-              目录（可直接输入）
+              {model ? '目录（可直接输入）' : '项目内目录'}
               <input
-                list="folders"
+                list={model ? 'folders' : undefined}
                 value={folder}
                 onChange={(e) => setFolder(e.target.value)}
-                placeholder="loras/Anima"
+                placeholder={model ? 'loras/Anima' : '留空保存到项目根目录'}
               />
             </label>
             <label className="field">
@@ -163,7 +249,7 @@ export function AddDownload({
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="模型文件名及扩展名"
+                placeholder={model ? '模型文件名及扩展名' : '文件名'}
               />
             </label>
           </div>
@@ -180,15 +266,10 @@ export function AddDownload({
           <div className="note">
             <Folder />
             <span>
-              {s.settings.driveFolder}/models/{dir}/{finalName}
+              {s.settings.driveFolder}/{downloadPath({ destination, folder: dir, name: finalName })}
             </span>
           </div>
-          <p className="desc">
-            {reuse
-              ? '优先复用画布 · ' + reuse.gpu + '，沿用原实例费率。'
-              : '将使用独立 CPU，可能需要授权整个 Drive，队列结束后自动释放。'}
-            运行期间消耗计算单元。
-          </p>
+          <p className="desc">使用所选实例的当前费率，下载完成后实例会继续运行。</p>
         </>
       )}
       <ErrorLine text={error} />
@@ -197,7 +278,11 @@ export function AddDownload({
           取消
         </button>
         {data && (
-          <button className="btn primary" disabled={loading || !dir || !finalName} onClick={submit}>
+          <button
+            className="btn primary"
+            disabled={loading || !valid || (model && !dir) || !finalName}
+            onClick={submit}
+          >
             {loading ? <LoaderCircle className="spin" /> : <Plus />}加入下载队列
           </button>
         )}
@@ -209,7 +294,12 @@ export function AddDownload({
 const filters = ['全部', '进行中', '已完成', '失败', '已取消']
 const group = (t: Task): number =>
   t.status === 'done' ? 2 : t.status === 'failed' ? 3 : t.status === 'cancelled' ? 4 : 1
-export function Downloads({ state: s, run, add }: Props & { add: () => void }) {
+export function Downloads({
+  state: s,
+  run,
+  add,
+  gotoDashboard
+}: Props & { add: () => void; gotoDashboard: () => void }) {
   const [filter, setFilter] = useState(0)
   const list = s.queue.filter((t) => !filter || group(t) === filter)
   const sorted = [
@@ -245,7 +335,8 @@ export function Downloads({ state: s, run, add }: Props & { add: () => void }) {
         </div>
       </div>
       <ErrorLine text={s.error} />
-      {s.cpu && !s.queueState && (
+      {!downloadTargets(s).length && <NoInstance gotoDashboard={gotoDashboard} />}
+      {s.cpu && (
         <div className="note">
           <button className="link" onClick={() => run({ type: 'retryStop' })}>
             重试释放未停止的 CPU 实例
@@ -275,7 +366,15 @@ export function Downloads({ state: s, run, add }: Props & { add: () => void }) {
       {sorted.length ? (
         <div className="panel">
           {sorted.map((t) => (
-            <TaskRow t={t} key={t.id} run={run} />
+            <TaskRow t={t} key={t.id} run={run}>
+              {t.status !== 'running' && t.status !== 'done' && (
+                <InstancePicker
+                  state={s}
+                  instance={t.instance}
+                  change={(instance) => run({ type: 'assign', id: t.id, instance })}
+                />
+              )}
+            </TaskRow>
           ))}
         </div>
       ) : (
@@ -286,10 +385,10 @@ export function Downloads({ state: s, run, add }: Props & { add: () => void }) {
           <h3>{filter ? '此分类暂无任务' : '还没有下载任务'}</h3>
           {!filter && (
             <>
-              <p>粘贴模型链接，选择版本、目录和文件名。</p>
+              <p>选择已就绪的实例，下载模型或普通文件到 Google Drive。</p>
               <button className="btn" onClick={add}>
                 <Plus />
-                添加第一个模型
+                添加第一个任务
               </button>
             </>
           )}

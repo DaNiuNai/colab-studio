@@ -189,20 +189,22 @@ export class Cli {
   }
   async exec(
     name: string,
-    script: 'start' | 'stop' | 'index' | 'download',
+    script: { start: string } | 'stop' | 'index' | 'download',
     options: object,
     opts: RunOptions = {}
   ): Promise<string> {
     const read = (name: string): string => readFileSync(join(this.cloud, name + '.py'), 'utf8')
     // Colab executes stdin in the session kernel, without a local cloud package.
-    const prelude = script === 'start' || script === 'stop' ? read('server') + '\n' : ''
+    const starting = typeof script === 'object'
+    if (starting && !/^[a-z][a-z0-9_]*$/.test(script.start)) throw Error('应用脚本名无效。')
+    const prelude = starting || script === 'stop' ? read('server') + '\n' : ''
     const input =
       'import json\nstudio_options=json.loads(' +
       JSON.stringify(JSON.stringify(options)) +
       ')\n' +
       prelude +
-      read(script)
-    const timeout = script === 'download' ? 1800 : script === 'start' ? 1200 : 180
+      read(starting ? script.start : script)
+    const timeout = script === 'download' ? 1800 : starting ? 1200 : 180
     return this.run(['exec', '-s', name, '--timeout', String(timeout)], {
       input,
       timeout: script === 'download' ? 6 * 3600000 : (timeout + 30) * 1000,

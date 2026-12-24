@@ -1,32 +1,23 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { Check, Copy, FolderOpen, KeyRound, Search, Trash2 } from 'lucide-react'
 import { hardware, type Settings } from '../../shared/types'
-import { Switch, type Props } from './components/ui'
+import { appIds, apps } from '../../shared/apps'
+import { appViews, instanceTitle } from './apps'
+import { Row, Switch, type Props } from './components/ui'
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <div className="prefRow row">
-      <div>
-        <h3>{label}</h3>
-        {hint && <small>{hint}</small>}
-      </div>
-      {children}
-    </div>
-  )
-}
 export function Preferences({ state: s, run }: Props) {
   const [form, setForm] = useState(s.settings)
   const [key, setKey] = useState<string | undefined>(),
     [saved, setSaved] = useState(false),
     [saving, setSaving] = useState(false)
-  const field = (name: keyof Settings, placeholder = '') => (
+  const field = (name: 'proxy' | 'cli' | 'driveFolder', placeholder = '') => (
     <input
       value={String(form[name])}
       placeholder={placeholder}
-      onChange={(e) => change(name, name === 'port' ? Number(e.target.value) : e.target.value)}
+      onChange={(e) => change(name, e.target.value)}
     />
   )
-  function change(name: keyof Settings, value: string | boolean | number) {
+  function change<K extends keyof Settings>(name: K, value: Settings[K]) {
     setSaved(false)
     setForm({ ...form, [name]: value })
   }
@@ -63,7 +54,10 @@ export function Preferences({ state: s, run }: Props) {
           </div>
         </Row>
         <Row label="默认硬件">
-          <select value={form.gpu} onChange={(e) => change('gpu', e.target.value)}>
+          <select
+            value={form.gpu}
+            onChange={(e) => change('gpu', e.target.value as Settings['gpu'])}
+          >
             {hardware.map((g) => (
               <option key={g}>{g}</option>
             ))}
@@ -77,47 +71,10 @@ export function Preferences({ state: s, run }: Props) {
           />
         </Row>
       </section>
-      <h4>ComfyUI 节点 · 启动或重启后生效</h4>
-      <section className="panel">
-        <Row
-          label="启用自定义节点"
-          hint="扩展保存在云盘项目的 custom_nodes 目录。第三方代码可以访问整个已挂载的 Drive，请只安装可信扩展。"
-        >
-          <Switch
-            label="启用自定义节点"
-            value={form.customNodes}
-            onChange={(v) => change('customNodes', v)}
-          />
-        </Row>
-        {form.customNodes && (
-          <>
-            <Row label="启用 ComfyUI Manager" hint="在画布中查找、安装和管理扩展。">
-              <Switch
-                label="启用 ComfyUI Manager"
-                value={form.manager}
-                onChange={(v) => change('manager', v)}
-              />
-            </Row>
-            <Row
-              label="自动恢复扩展依赖"
-              hint="按扩展的 requirements.txt 或 pyproject.toml 安装 Python 依赖，可能延长启动时间。"
-            >
-              <Switch
-                label="自动恢复扩展依赖"
-                value={form.restoreDeps}
-                onChange={(v) => change('restoreDeps', v)}
-              />
-            </Row>
-          </>
-        )}
-        <Row label="禁用付费 API 节点" hint="关闭此开关后，使用合作方节点可能产生额外费用。">
-          <Switch
-            label="禁用付费 API 节点"
-            value={form.disablePartnerNodes}
-            onChange={(v) => change('disablePartnerNodes', v)}
-          />
-        </Row>
-      </section>
+      {appIds.map((id) => {
+        const Panel = appViews[id].Preferences
+        return <Panel key={id} settings={form} change={(next) => change('apps', next)} />
+      })}
       <h4>模型下载</h4>
       <section className="panel">
         <Row
@@ -158,13 +115,6 @@ export function Preferences({ state: s, run }: Props) {
             )}
           </div>
         </Row>
-        <Row label="优先复用画布实例" hint="关闭后，下载队列会单独申请 CPU。">
-          <Switch
-            label="优先复用画布实例"
-            value={form.reuse}
-            onChange={(v) => change('reuse', v)}
-          />
-        </Row>
         <Row label="默认模型目录" hint="无法识别模型类型时使用。">
           <input
             list="folders"
@@ -184,12 +134,6 @@ export function Preferences({ state: s, run }: Props) {
         <Row label="Google Drive 项目目录" hint="在“我的云端硬盘”下创建。更改不会搬移已有文件。">
           {field('driveFolder')}
         </Row>
-        <Row label="ComfyUI 版本" hint="更改版本仅在新建实例时生效。">
-          {field('version')}
-        </Row>
-        <Row label="本地端口" hint="端口占用时自动分配空闲端口。">
-          {field('port')}
-        </Row>
         <Row label="应用数据" hint={s.home}>
           <button className="btn" onClick={() => run({ type: 'openFolder' })}>
             <FolderOpen />
@@ -205,13 +149,20 @@ export function Preferences({ state: s, run }: Props) {
   )
 }
 
-export function Logs({ state: s, run }: Props) {
+export function Logs({ state: s, run, initialInstance }: Props & { initialInstance?: string }) {
+  const [instance, selectInstance] = useState(initialInstance || '')
+  const options = new Set([
+    ...Object.keys(s.instances),
+    ...s.logs.flatMap((l) => (l.instance ? [l.instance] : []))
+  ])
+  if (instance) options.add(instance)
   const [search, setSearch] = useState(''),
     [area, setArea] = useState('全部'),
     [copied, setCopied] = useState(false)
   const rows = s.logs
     .filter(
       (l) =>
+        (!instance || l.instance === instance) &&
         (area === '全部' || l.area === area || (area === '错误' && l.level === 'error')) &&
         l.text.toLowerCase().includes(search.toLowerCase())
     )
@@ -230,7 +181,7 @@ export function Logs({ state: s, run }: Props) {
             disabled={!rows.length}
             onClick={async () => {
               await navigator.clipboard.writeText(
-                rows.map((r) => [date(r.time), r.area, r.text].join(' ')).join('\n')
+                rows.map((r) => [date(r.time), r.area, r.instance, r.text].join(' ')).join('\n')
               )
               setCopied(true)
               setTimeout(() => setCopied(false), 1500)
@@ -254,10 +205,25 @@ export function Logs({ state: s, run }: Props) {
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <select value={area} onChange={(e) => setArea(e.target.value)}>
-          {['全部', '实例', '下载', 'ComfyUI', '系统', '错误'].map((a) => (
-            <option key={a}>{a}</option>
+        <select
+          className="logInstance"
+          aria-label="筛选实例"
+          value={instance}
+          onChange={(e) => selectInstance(e.target.value)}
+        >
+          <option value="">所有实例</option>
+          {Array.from(options, (id) => (
+            <option key={id} value={id}>
+              {s.instances[id] ? instanceTitle(s.instances[id]) : id}
+            </option>
           ))}
+        </select>
+        <select value={area} onChange={(e) => setArea(e.target.value)}>
+          {['全部', '实例', '下载', ...appIds.map((id) => apps[id].name), '系统', '错误'].map(
+            (a) => (
+              <option key={a}>{a}</option>
+            )
+          )}
         </select>
       </div>
       <div className="panel logs">
@@ -265,7 +231,14 @@ export function Logs({ state: s, run }: Props) {
           <div className={'log ' + l.level} key={i}>
             <time>{date(l.time)}</time>
             <span>{l.area}</span>
-            <p>{l.text}</p>
+            <p>
+              {l.instance && (
+                <span className="logTag" title={l.instance}>
+                  #{l.instance.slice(-6)}
+                </span>
+              )}
+              {l.text}
+            </p>
           </div>
         ))}
         {!rows.length && <div className="empty">暂无匹配的日志</div>}

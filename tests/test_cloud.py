@@ -1,6 +1,8 @@
 """Run the Colab scripts against a temporary Drive with no network or package installs."""
 
+import hashlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -9,8 +11,10 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from cloud.download import run_download
+
 CLOUD = Path(__file__).resolve().parents[1] / "cloud"
-SCRIPT = "\n".join((CLOUD / name).read_text(encoding="utf-8") for name in ("server.py", "start.py"))
+SCRIPT = "\n".join((CLOUD / name).read_text(encoding="utf-8") for name in ("server.py", "comfyui.py"))
 
 
 class CloudTest(unittest.TestCase):
@@ -46,6 +50,20 @@ class CloudTest(unittest.TestCase):
         )
         exec(SCRIPT, self.kernel)  # noqa: S102 - local scripts share a simulated Colab kernel
         return self.popen.call_args.args[0]
+
+    def test_parallel_instances_share_workflows_and_nodes_but_not_output(self):
+        first = self.launch(custom_nodes=True)
+        self.kernel = {}
+        second = self.launch(custom_nodes=True)
+        for key in ("--base-directory", "--models-directory", "--user-directory", "--input-directory"):
+            self.assertEqual(first[first.index(key) + 1], second[second.index(key) + 1])
+        output1 = Path(first[first.index("--output-directory") + 1])
+        output2 = Path(second[second.index("--output-directory") + 1])
+        self.assertNotEqual(output1, output2)
+        for output in [output1, output2]:
+            self.assertTrue(output.is_dir())
+            self.assertEqual(output.parent, self.project / "output")
+            self.assertIn(f"STUDIO_OUTPUT output/{output.name}", self.logs.getvalue())
 
     def test_enable_and_disable_on_same_instance(self):
         args = self.launch()
@@ -147,6 +165,73 @@ class CloudTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Manager"):
             self.launch(restart=True, custom_nodes=True)
         first.terminate.assert_not_called()
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.drive = Path(directory)
+        self.home = self.drive / "Project"
+        self.requests = MagicMock()
+        self.enterContext(patch.dict(sys.modules, requests=self.requests))
+        self.requests.RequestException = ConnectionError
+        self.response = self.requests.get.return_value
+        self.response.__enter__.return_value = self.response
+        self.response.is_redirect = False
+        self.response.status_code = 200
+        self.response.headers = {"Content-Type": "application/json"}
+        self.payload = b'{"demo":true}'
+        self.response.iter_content.return_value = [self.payload]
+
+    def fetch(self, folder, name, destination="file", **extra):
+        ticket = self.drive / "ticket"
+        ticket.write_text("https://example.org/download")
+        options = {
+            "ticket": str(ticket),
+            "cancel": str(self.drive / "cancel"),
+            "project": "Project",
+            "folder": folder,
+            "name": name,
+            "sha": hashlib.sha256(self.payload).hexdigest(),
+            "source": "example.org",
+            "destination": destination,
+        }
+        with redirect_stdout(io.StringIO()) as output:
+            run_download({**options, **extra}, self.drive)
+        self.assertFalse(ticket.exists())
+        return json.loads(output.getvalue().split("STUDIO_RESULT ")[-1])
+
+    def test_project_files_and_model_metadata_are_separate(self):
+        result = self.fetch("datasets/demo", "config.json")
+        self.assertEqual(result["path"], "datasets/demo/config.json")
+        self.assertEqual((self.home / result["path"]).read_bytes(), self.payload)
+        self.assertTrue(self.fetch("datasets/demo", "config.json")["skipped"])
+        self.assertEqual(self.fetch("", "README")["path"], "README")
+        self.assertFalse((self.home / "metadata").exists())
+        self.assertFalse((self.home / "models").exists())
+        with self.assertRaisesRegex(RuntimeError, "文本"):
+            self.fetch("loras", "invalid.pt", "model")
+        self.response.headers["Content-Type"] = "application/octet-stream"
+        model = self.fetch("loras", "example.pt", "model")
+        self.assertEqual(model["path"], "loras/example.pt")
+        self.assertTrue((self.home / "models" / model["path"]).is_file())
+        self.assertEqual(len(list((self.home / "metadata" / "models").glob("*.json"))), 1)
+
+    def test_invalid_directory_html_and_checksum_cannot_write_a_file(self):
+        for folder in ["../escape", "/root", "a//b", ".hidden", "metadata/models", "a\\b"]:
+            with self.assertRaises(ValueError):
+                self.fetch(folder, "example.txt")
+        with self.assertRaises(ValueError):
+            self.fetch("ok", "../bad")
+        with self.assertRaises(ValueError):
+            self.fetch("ok", "file", project="../bad")
+        self.requests.get.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+            self.fetch("ok", "example.json", sha="0" * 64)
+        self.response.headers["Content-Type"] = "text/html"
+        with self.assertRaisesRegex(RuntimeError, "网页"):
+            self.fetch("ok", "example.json")
+        self.assertEqual(list((self.home / "ok").iterdir()), [])
 
 
 if __name__ == "__main__":

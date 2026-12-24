@@ -155,13 +155,13 @@ def start_on_colab(
     def project_dir(*parts):
         folder = home.joinpath(*parts)
         if not folder.resolve().is_relative_to(home.resolve()):
-            raise ValueError("目录必须位于 Comfy-Colab 内。")
+            raise ValueError("目录必须位于云盘项目内。")
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 
     session = globals().get("studio_session") if restart else None
     if not session:
-        session = strftime("%Y%m%d-%H%M%S", gmtime()) + "-" + uuid.uuid4().hex[:6]
+        session = strftime("%Y%m%d-%H%M%S", gmtime()) + "-" + uuid.uuid4().hex[:16]
     inbox = project_dir("input")
     results = project_dir("output", session)
     work = project_dir("user")
@@ -183,6 +183,7 @@ def start_on_colab(
         project_dir("models", kind)
     disk = shutil.disk_usage(base)
     print("STUDIO_DISK", disk.total, disk.free, flush=True)
+    print("STUDIO_OUTPUT", results.relative_to(home).as_posix(), flush=True)
     print("模型目录", models)
     print("本次输出", results)
 

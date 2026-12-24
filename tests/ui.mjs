@@ -18,8 +18,11 @@ if (profile !== ${JSON.stringify(home)}) {
   console.log('Enter the authorization code: ')
   process.exit(1)
 }
-console.log('Current balance: 123.45 compute units\\nUsage rate: 0.00/hr\\nActive assignments: 0')`
+const data=JSON.parse(require('fs').readFileSync('../sessions.json', 'utf8'))
+const count=data.instances?.length || (data.canvas ? 1 : 0)
+console.log('Current balance: 123.45 compute units\\nUsage rate: '+(count*2.3).toFixed(2)+'/hr\\nActive assignments: '+count)`
 )
+mock('status', "console.log('Running')")
 mock('new', `console.log('Created mock runtime')`)
 mock(
   'drivemount',
@@ -34,7 +37,12 @@ const read=require('fs').readFileSync(0,"utf-8");
 if(read.includes('STUDIO_READY')){
  const opt=JSON.parse(JSON.parse(read.split('\\n')[1].slice('studio_options=json.loads('.length,-1)))
  require('fs').writeFileSync('restart.json',JSON.stringify(opt))
- setTimeout(()=>{ console.error("mock restart failure"); process.exitCode=1 }, 500)
+ if (opt.restart) setTimeout(()=>{ console.error("mock restart failure"); process.exitCode=1 }, 500)
+ else {
+   console.log("STUDIO_OUTPUT output/20261224-120000-"+process.argv[3].slice(-16))
+   console.log("STUDIO_DISK 120000000000 97000000000")
+   console.log("STUDIO_READY")
+ }
 }
 if(read.includes('STUDIO_INDEXED'))console.log('STUDIO_INDEXED')
 if(read.includes('STUDIO_RESULT')){
@@ -46,7 +54,7 @@ if(read.includes('STUDIO_RESULT')){
 )
 writeFileSync(
   join(root, 'settings.json'),
-  JSON.stringify({ cli: process.execPath, theme: 'light' })
+  JSON.stringify({ cli: process.execPath, theme: 'light', autoOpen: false })
 )
 const canvas = {
   name: 'comfy-0123456789abcdef',
@@ -78,7 +86,8 @@ try {
     await page.waitForTimeout(260)
     await page.screenshot({ path: join(home, name + '.png'), scale: 'css' })
   }
-  await wait('重启 ComfyUI')
+  const buttons = (name) => page.getByRole('button', { name, exact: true })
+  await buttons('重启 ComfyUI').waitFor()
   await click('设置')
   const toggle = (name) => page.getByRole('switch', { name })
   assert.equal(await toggle('启用自定义节点').isChecked(), false)
@@ -90,7 +99,7 @@ try {
   await click('保存更改')
   await wait('已保存')
   await click('工作台')
-  await click('重启 ComfyUI')
+  await buttons('重启 ComfyUI').click()
   await wait('重启 ComfyUI？')
   await shot('restart')
   await click('确认重启')
@@ -99,32 +108,55 @@ try {
   assert.equal(JSON.parse(readFileSync(join(root, 'sessions.json'))).canvas.name, canvas.name)
   const restart = JSON.parse(readFileSync(join(tmp, 'restart.json')))
   assert(restart.restart && restart.manager && restart.custom_nodes && restart.restore_deps)
-  await click('停止实例')
+  await buttons('停止实例').click()
   await click('确认停止')
-  await wait('启动 ComfyUI')
+  await wait('暂无实例')
   assert.equal(await page.evaluate(async () => (await window.studio.state()).home), root)
   await wait('已连接')
   await page.getByTitle('刷新用量').click()
   await page.waitForFunction(async () => !(await window.studio.state()).refreshing)
   assert.equal(await page.getByPlaceholder('一次性授权码').count(), 0)
   await shot('home')
+  await click('新建实例')
   await click('G4')
-  await click('启动 ComfyUI')
-  await wait('启动 G4 实例')
+  await wait('确认启动 G4 实例')
+  assert.equal(await page.getByRole('combobox', { name: '选择应用' }).inputValue(), 'comfyui')
+  await shot('create')
   await click('取消')
   await click('下载管理')
+  await wait('去工作台')
   await shot('queue')
   await click('新建下载')
-  await page
-    .locator('input[type=url]')
-    .fill('https://huggingface.co/demo/repo/blob/main/split_files/loras/test.safetensors')
-  await click('解析')
-  await wait('加入下载队列')
-  assert.equal(await page.locator('input[list=folders]').inputValue(), 'loras')
-  await shot('add')
-  await page.locator('input[list=folders]').fill('loras/Anima')
-  await page.getByPlaceholder('模型文件名及扩展名').fill('测试')
-  await click('加入下载队列')
+  const picker = page.getByRole('combobox', { name: '下载实例' })
+  assert(await picker.isDisabled())
+  await page.getByRole('dialog').getByText('去工作台').click()
+  await app.evaluate(() => {
+    // Simulate SSH and the remote device API entirely inside the mock Electron process.
+    const cp = process.getBuiltinModule('node:child_process')
+    const { EventEmitter } = process.getBuiltinModule('node:events')
+    const { PassThrough } = process.getBuiltinModule('node:stream')
+    const spawn = cp.spawn
+    cp.spawn = (bin, ...args) => {
+      if (!['ssh-keygen', 'ssh'].includes(bin)) return spawn(bin, ...args)
+      const child = new EventEmitter()
+      for (const key of ['stdin', 'stdout', 'stderr']) child[key] = new PassThrough()
+      if (bin === 'ssh-keygen') setImmediate(() => child.emit('close', 0))
+      return child
+    }
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        devices: [{ name: 'cuda:0 : Mock L4 : 0', vram_total: 24e9, vram_free: 22e9 }],
+        system: { ram_total: 52e9, ram_free: 48e9 }
+      })
+    })
+  })
+  async function createInstance(label) {
+    await click('新建实例')
+    await page.getByLabel('实例名称（可选）').fill(label)
+    await click('确认启动 L4 实例')
+  }
+  await createInstance('主画布')
   await wait('挂载 Google Drive')
   await wait('已完成授权')
   await app.evaluate(({ dialog, BrowserWindow }) => {
@@ -136,11 +168,95 @@ try {
   })
   assert.equal(await app.evaluate(() => globalThis.closeQuestion), '停止实例并退出？')
   await click('已完成授权')
+  await wait('运行中')
+  await createInstance('测试画布')
+  await click('已完成授权')
+  await page.waitForFunction(async () => {
+    const snapshot = await window.studio.state()
+    const rows = Object.values(snapshot.instances)
+    return (
+      snapshot.usage?.active === 2 &&
+      rows.length === 2 &&
+      rows.every((row) => row.phase === 'ready' && row.stats)
+    )
+  })
+  const rows = await page.evaluate(async () =>
+    Object.values((await window.studio.state()).instances)
+  )
+  const [first, second] = rows
+  assert.notEqual(first.id, second.id)
+  assert.notEqual(first.port, second.port)
+  assert.notEqual(first.session.output, second.session.output)
+  assert.equal(first.label, '主画布')
+  assert.equal(second.label, '测试画布')
+  assert.equal(JSON.parse(readFileSync(join(root, 'sessions.json'))).instances.length, 2)
+  const instance = first.id
+  const primary = page.locator('[data-instance="' + instance + '"]')
+  const secondary = page.locator('[data-instance="' + second.id + '"]')
+  await primary.waitFor()
+  await secondary.waitFor()
+  await page.locator('.summary strong').filter({ hasText: '2个' }).waitFor()
+  await shot('multiple')
+  await page.getByLabel('搜索实例').fill(String(second.port))
+  assert.equal(await primary.count(), 0)
+  await page.getByLabel('清除搜索').click()
+  await page.getByLabel('筛选状态').selectOption('3')
+  await wait('没有匹配的实例')
+  await click('清除筛选')
+  await primary.getByLabel('实例详情').click()
+  await wait(first.session.output)
+  await shot('details')
+  await click('查看日志')
+  assert.equal(await page.getByLabel('筛选实例').inputValue(), instance)
+  assert.equal(await page.locator('.logTag[title="' + second.id + '"]').count(), 0)
+  assert((await page.locator('.logTag[title="' + instance + '"]').count()) > 0)
+  await click('工作台')
+  await primary.getByLabel('实例详情').click()
+  await click('在此实例下载')
+  assert.equal(await picker.inputValue(), instance)
+  await click('取消')
+  await click('下载管理')
+  await click('新建下载')
+  await page
+    .locator('input[type=url]')
+    .fill('https://huggingface.co/demo/repo/blob/main/split_files/loras/test.safetensors')
+  await click('解析')
+  await wait('加入下载队列')
+  assert.equal(await page.locator('input[list=folders]').inputValue(), 'loras')
+  assert(await page.getByRole('button', { name: '加入下载队列' }).isDisabled())
+  assert.equal(await picker.locator('option').count(), 3)
+  await picker.selectOption(instance)
+  await shot('add')
+  await page.locator('input[list=folders]').fill('loras/Anima')
+  await page.getByPlaceholder('模型文件名及扩展名').fill('测试')
+  await click('加入下载队列')
   await wait('已保存')
   await wait('任务按添加顺序执行，完成后保存在 Google Drive。')
   assert.equal(await page.evaluate(async () => (await window.studio.state()).cpu), undefined)
-  assert.match(readFileSync(join(tmp, 'stopped'), 'utf8'), /^comfy-dl-/)
+  assert.equal(readFileSync(join(tmp, 'stopped'), 'utf8'), canvas.name)
   await wait('测试.safetensors')
+  await click('新建下载')
+  await page.getByLabel('下载类型').selectOption('file')
+  await picker.selectOption(second.id)
+  await page.locator('input[type=url]').fill('https://example.org/config.json')
+  await click('解析')
+  await page.getByPlaceholder('留空保存到项目根目录').fill('datasets/demo')
+  await wait('Comfy-Colab/datasets/demo/config.json')
+  await shot('file')
+  await click('加入下载队列')
+  await wait('config.json')
+  await page.waitForFunction(async () => {
+    const { queue } = await window.studio.state()
+    return queue.length === 2 && queue.every((item) => item.status === 'done')
+  })
+  const state = await page.evaluate(async () => window.studio.state())
+  assert.equal(state.modelCount, 1)
+  assert.equal(state.instances[instance].phase, 'ready')
+  assert.equal(state.instances[instance].stats.diskFree, 97000000000)
+  assert.deepEqual(
+    state.queue.map((task) => task.instance),
+    [instance, second.id]
+  )
   await shot('completed')
   await click('设置')
   await shot('prefs')
@@ -149,6 +265,24 @@ try {
   await wait('已保存')
   await click('工作台')
   await shot('dark')
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 655))
+  await shot('compact')
+  assert(
+    await page.evaluate(() => {
+      const elements = document.querySelectorAll('.instanceCard, .overviewHead, .scroll')
+      return [...elements].every((el) => el.scrollWidth <= el.clientWidth + 1)
+    })
+  )
+  await secondary.getByLabel('停止实例').click()
+  await page.getByRole('dialog').getByText(second.id, { exact: true }).waitFor()
+  await click('确认停止')
+  await secondary.waitFor({ state: 'detached' })
+  assert.equal(readFileSync(join(tmp, 'stopped'), 'utf8'), second.id)
+  assert.equal(await primary.count(), 1)
+  assert.equal(
+    JSON.parse(readFileSync(join(root, 'sessions.json'))).instances[0].session.name,
+    instance
+  )
   assert.equal(
     await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
     'rgb(24, 25, 29)'
@@ -159,7 +293,7 @@ try {
   assert.equal(existsSync(join(root, 'models.json')), true)
   assert.deepEqual(errors, [])
   console.log(
-    'Electron UI checks passed: node settings, restart recovery, navigation, preview, auth, queue, cleanup, theme, isolated storage.'
+    'Electron UI checks passed: multiple instances, independent ports, filters, logs, restart recovery, auth, downloads, targeted stop, compact and dark layouts.'
   )
 } finally {
   await app.evaluate(({ dialog }) => {

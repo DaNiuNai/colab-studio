@@ -10,7 +10,9 @@ import {
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { hardware, defaults, type Settings } from '../shared/types'
+import { hardware, defaults, type Session, type Settings } from '../shared/types'
+import { appIds } from '../shared/apps'
+import { appSchemas, type Application } from './apps'
 
 export function part(s: string): boolean {
   return (
@@ -22,9 +24,17 @@ export function part(s: string): boolean {
     Buffer.byteLength(s) <= 255
   )
 }
-export function checkPath(folder: string, name: string): void {
-  const dirs = folder.split('/')
-  if (!dirs.every(part) || !part(name) || ['models', 'comfy-colab'].includes(dirs[0].toLowerCase()))
+export function checkPath(
+  folder: string,
+  name: string,
+  destination: 'model' | 'file' = 'model'
+): void {
+  const dirs = destination === 'file' && !folder ? [] : folder.split('/')
+  if (!dirs.every(part) || !part(name))
+    throw Error('请输入相对目录和独立文件名，不要包含隐藏路径或 ..。')
+  if (destination === 'file' && (dirs[0] || name).toLowerCase() === 'metadata')
+    throw Error('metadata 是项目索引目录，请选择其他位置。')
+  if (destination === 'model' && ['models', 'comfy-colab'].includes(dirs[0].toLowerCase()))
     throw Error('请输入 models 下的相对目录和独立文件名，不要包含 models/、隐藏路径或 ..。')
 }
 export const configSchema = z.object({
@@ -36,14 +46,8 @@ export const configSchema = z.object({
     .trim()
     .max(1024)
     .refine((v) => !/[\r\n\0]/.test(v)),
-  port: z.number().int().min(1024).max(65535),
   driveFolder: z.string().refine(part),
-  version: z.string().regex(/^v\d+\.\d+\.\d+$/),
-  customNodes: z.boolean(),
-  manager: z.boolean(),
-  restoreDeps: z.boolean(),
-  disablePartnerNodes: z.boolean(),
-  reuse: z.boolean(),
+  apps: z.object(appSchemas),
   proxy: z.string().refine((v) => {
     if (!v) return true
     try {
@@ -69,6 +73,33 @@ export const configSchema = z.object({
     }
   })
 })
+
+export const labelSchema = z
+  .string()
+  .trim()
+  .max(32)
+  .regex(/^[^\p{Cc}\p{Cf}]*$/u)
+  .optional()
+const sessionSchema = z.object({
+  name: z.string(),
+  gpu: z.enum(hardware),
+  since: z.number(),
+  folder: z.string().refine(part),
+  mounted: z.boolean(),
+  output: z
+    .string()
+    .regex(/^output\/[a-zA-Z0-9_-]+$/)
+    .optional()
+})
+const sessionsSchema = z.object({
+  instances: z
+    .array(z.object({ appId: z.string(), label: labelSchema, session: z.unknown() }))
+    .default([]),
+  canvas: z.unknown().optional(),
+  apps: z.record(z.string(), z.unknown()).default({}),
+  cpu: sessionSchema.extend({ name: z.string().regex(/^comfy-dl-[0-9a-f]{16}$/) }).optional()
+})
+
 export class Store {
   temp: string
   constructor(public root: string) {
@@ -96,7 +127,43 @@ export class Store {
     }
   }
   settings(): Settings {
-    return configSchema.parse({ ...defaults, ...this.read('settings.json', {}) })
+    const raw = this.read<Partial<Settings>>('settings.json', {})
+    // Earlier versions stored ComfyUI preferences at the top level.
+    const apps = Object.fromEntries(
+      appIds.map((id) => [
+        id,
+        { ...defaults.apps[id], ...(raw.apps?.[id] ?? (id === 'comfyui' ? raw : {})) }
+      ])
+    )
+    return configSchema.parse({ ...defaults, ...raw, apps })
+  }
+  sessions(definitions: Record<string, Application>) {
+    const { canvas, apps, cpu, instances } = sessionsSchema.parse(this.read('sessions.json', {}))
+    if (canvas !== undefined) {
+      if (Object.hasOwn(apps, 'comfyui'))
+        throw Error('存在重复的 ComfyUI 会话，请核对 sessions.json。')
+      apps.comfyui = canvas
+    }
+    for (const [appId, session] of Object.entries(apps)) instances.push({ appId, session })
+    const seen = new Set<string>()
+    const owned = instances.map(({ appId, label, session: raw }) => {
+      if (!Object.hasOwn(definitions, appId))
+        throw Error('会话所属应用未注册，请核对 sessions.json。')
+      const app = definitions[appId]
+      const session: Session = sessionSchema
+        .extend({
+          name: z
+            .string()
+            .regex(/^[a-z][a-z0-9]*-[0-9a-f]{16}$/)
+            .startsWith(app.sessionPrefix + '-'),
+          version: (app.version ?? z.never()).optional()
+        })
+        .parse(raw)
+      if (seen.has(session.name)) throw Error('存在重复的实例记录，请核对 sessions.json。')
+      seen.add(session.name)
+      return { appId, ...(label && { label }), session }
+    })
+    return { owned, cpu }
   }
   write(file: string, data: unknown): void {
     const dest = join(this.root, file),

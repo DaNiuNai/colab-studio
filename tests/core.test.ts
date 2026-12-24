@@ -1,12 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { PassThrough } from 'node:stream'
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { catalog, parseSource, Models } from '../src/main/models'
 import { Store, checkPath } from '../src/main/storage'
 import { Cli, parseUsage, scrub } from '../src/main/cli'
+import { applications, type Application } from '../src/main/apps'
 import { Studio } from '../src/main/studio'
+import { Tunnel } from '../src/main/tunnel'
 import type { Action, Selection } from '../src/shared/types'
 
 const sha = 'a'.repeat(64)
@@ -100,17 +104,33 @@ async function until(ok: () => boolean) {
   }
   assert.fail('Operation timed out')
 }
-function app(t: import('node:test').TestContext) {
+function latest(studio: Studio, appId = 'comfyui') {
+  return Object.values(studio.state.instances)
+    .filter((row) => row.appId === appId)
+    .at(-1)!
+}
+function app(
+  t: import('node:test').TestContext,
+  definitions: Record<string, Application> = applications,
+  seed?: (store: Store) => void
+) {
   const dir = resolve('.smoke/test')
   mkdirSync(dir, { recursive: true })
   const root = mkdtempSync(join(dir, 'case-'))
   const store = new Store(root)
+  seed?.(store)
   const vault = { mode: 'none' as const, read: async () => '', set: async () => {} }
-  const studio = new Studio(store, vault, resolve('cloud'), {
-    open: () => {},
-    notify: () => {},
-    folder: () => {}
-  })
+  const studio = new Studio(
+    store,
+    vault,
+    resolve('cloud'),
+    {
+      open: () => {},
+      notify: () => {},
+      folder: () => {}
+    },
+    definitions
+  )
   t.after(() => {
     studio.flush()
     rmSync(root, { recursive: true, force: true })
@@ -146,25 +166,35 @@ function app(t: import('node:test').TestContext) {
             source: 'test',
             date: 'now',
             name: data.name,
-            path: data.folder + '/' + data.name
+            path: [data.folder, data.name].filter(Boolean).join('/')
           })
         )
       }
     }
     return ''
   }
-  studio.tunnel.connect = async () => 8188
-  studio.poll = async () => {}
-  const action = (a: Action) => studio.action(a)
-  const enqueue = (name: string) => action({ type: 'enqueue', selection: { ...sample, name } })
+  const mockTunnels = () => {
+    for (const runtime of Object.values(studio.runtimes)) {
+      runtime.tunnel.connect = async (_, preferred) => preferred
+      runtime.poll = async () => {}
+    }
+  }
+  mockTunnels()
+  const action = (a: Action) => {
+    const result = studio.action(a)
+    if (a.type === 'start') mockTunnels()
+    return result
+  }
+  const enqueue = (name: string, instance = latest(studio)?.session?.name || '') =>
+    action({ type: 'enqueue', instance, selection: { ...sample, name } })
   return { studio, store, calls, tasks, launches, action, enqueue }
 }
 test('restart applies node preferences to the same mounted VM and keeps its version', async (t) => {
   const { studio, store, action, calls, launches } = app(t)
-  await assert.rejects(action({ type: 'restart' }))
-  await action({ type: 'start', gpu: 'L4', autoOpen: false })
-  await until(() => studio.state.phase === 'ready')
-  const canvas = studio.state.canvas!
+  await assert.rejects(action({ type: 'restart', instance: 'missing' }))
+  await action({ type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const canvas = latest(studio).session!
   assert.deepEqual(launches[0], {
     gpu: 'L4',
     project: 'Comfy-Colab',
@@ -177,9 +207,14 @@ test('restart applies node preferences to the same mounted VM and keeps its vers
   })
   await action({
     type: 'settings',
-    settings: { ...studio.state.settings, version: 'v1.2.3', customNodes: true }
+    settings: {
+      ...studio.state.settings,
+      apps: {
+        comfyui: { ...studio.state.settings.apps.comfyui, version: 'v1.2.3', customNodes: true }
+      }
+    }
   })
-  assert.equal(store.settings().customNodes, true)
+  assert.equal(store.settings().apps.comfyui.customNodes, true)
   const run = studio.cli.run.bind(studio.cli)
   studio.cli.run = async (args, opts) => {
     if (opts?.input?.includes('STUDIO_READY')) {
@@ -188,11 +223,11 @@ test('restart applies node preferences to the same mounted VM and keeps its vers
     }
     return run(args, opts)
   }
-  await action({ type: 'restart' })
-  assert.equal(studio.state.phase, 'restarting')
-  assert.equal(studio.state.port, undefined)
-  await assert.rejects(action({ type: 'restart' }))
-  await until(() => studio.state.phase === 'ready')
+  await action({ type: 'restart', instance: latest(studio).id })
+  assert.equal(latest(studio).phase, 'restarting')
+  assert.equal(latest(studio).port, undefined)
+  await assert.rejects(action({ type: 'restart', instance: latest(studio).id }))
+  await until(() => latest(studio).phase === 'ready')
   assert.deepEqual(launches[1], {
     ...launches[0],
     restart: true,
@@ -200,23 +235,30 @@ test('restart applies node preferences to the same mounted VM and keeps its vers
     manager: true,
     restore_deps: true
   })
-  assert.equal(studio.state.nodeWarning, '缺少依赖 · demo')
+  assert.equal(latest(studio).warning, '缺少依赖 · demo')
   assert(studio.state.logs.some((l) => l.level === 'warning' && l.text.includes('demo')))
-  assert.equal(studio.state.canvas, canvas)
-  assert.deepEqual(store.read('sessions.json', null), { canvas })
+  assert.equal(latest(studio).session, canvas)
+  assert.deepEqual(store.read('sessions.json', null), {
+    instances: [{ appId: 'comfyui', session: canvas }]
+  })
   studio.cli.run = run
   await action({
     type: 'settings',
     settings: {
       ...studio.state.settings,
-      manager: false,
-      restoreDeps: false,
-      disablePartnerNodes: false
+      apps: {
+        comfyui: {
+          ...studio.state.settings.apps.comfyui,
+          manager: false,
+          restoreDeps: false,
+          disablePartnerNodes: false
+        }
+      }
     }
   })
-  await action({ type: 'restart' })
-  await until(() => studio.state.phase === 'ready')
-  assert.equal(studio.state.nodeWarning, undefined)
+  await action({ type: 'restart', instance: latest(studio).id })
+  await until(() => latest(studio).phase === 'ready')
+  assert.equal(latest(studio).warning, undefined)
   assert.deepEqual(launches[2], {
     ...launches[1],
     manager: false,
@@ -227,54 +269,63 @@ test('restart applies node preferences to the same mounted VM and keeps its vers
     assert.equal(calls.filter(([c]) => c === command).length, 1)
   assert(!calls.some(([c]) => c === 'stop'))
   assert(calls.filter(([c]) => c === 'exec').every((args) => args[2] === canvas.name))
-  await action({ type: 'stop' })
+  await action({ type: 'stop', instance: latest(studio).id })
 })
 test('failed restart retains the VM for retry, and active downloads block restart', async (t) => {
   const { studio, store, action, calls, enqueue } = app(t)
-  await action({ type: 'start', gpu: 'CPU', autoOpen: false })
-  await until(() => studio.state.phase === 'ready')
-  const canvas = studio.state.canvas!
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const canvas = latest(studio).session!
   await enqueue('hold.pt')
-  await assert.rejects(action({ type: 'restart' }))
+  await assert.rejects(action({ type: 'restart', instance: latest(studio).id }))
   await until(() => !studio.state.queueState)
   const run = studio.cli.run.bind(studio.cli)
   studio.cli.run = async () => {
     throw Error('restart failed')
   }
-  await action({ type: 'restart' })
-  await until(() => studio.state.phase === 'recovery')
-  assert.equal(studio.state.error, 'restart failed')
-  assert.deepEqual(store.read('sessions.json', null), { canvas })
-  assert.equal(studio.state.port, undefined)
+  await action({ type: 'restart', instance: latest(studio).id })
+  await until(() => latest(studio).phase === 'recovery')
+  assert.equal(latest(studio).error, 'restart failed')
+  assert.deepEqual(store.read('sessions.json', null), {
+    instances: [{ appId: 'comfyui', session: canvas }]
+  })
+  assert.equal(latest(studio).port, undefined)
   studio.cli.run = run
-  await action({ type: 'restart' })
-  await until(() => studio.state.phase === 'ready')
-  assert.equal(studio.state.error, undefined)
-  assert.equal(studio.state.canvas, canvas)
+  await action({ type: 'restart', instance: latest(studio).id })
+  await until(() => latest(studio).phase === 'ready')
+  assert.equal(latest(studio).error, undefined)
+  assert.equal(latest(studio).session, canvas)
   assert.equal(calls.filter(([c]) => c === 'new').length, 1)
   assert(!calls.some(([c]) => c === 'stop'))
-  await action({ type: 'stop' })
+  await action({ type: 'stop', instance: latest(studio).id })
 })
 test('explicit stop during restart releases the original instance once', async (t) => {
   const { studio, action, calls } = app(t)
-  await action({ type: 'start', gpu: 'T4', autoOpen: false })
-  await until(() => studio.state.phase === 'ready')
+  await action({ type: 'start', appId: 'comfyui', gpu: 'T4', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
   const run = studio.cli.run.bind(studio.cli)
   studio.cli.run = async (args, opts) => {
     if (opts?.input?.includes('STUDIO_READY')) await delay(1000, undefined, { signal: opts.signal })
     return run(args, opts)
   }
-  await action({ type: 'restart' })
-  await action({ type: 'stop' })
-  assert.equal(studio.state.phase, 'idle')
+  await action({ type: 'restart', instance: latest(studio).id })
+  await action({ type: 'stop', instance: latest(studio).id })
+  assert.equal(latest(studio), undefined)
   assert.equal(calls.filter(([c]) => c === 'stop').length, 1)
 })
-test('CPU queue is serial and uses one mount; ticket and session are cleaned', async (t) => {
-  const { studio, calls, tasks, store, enqueue } = app(t)
+test('downloads require an explicit ready session and never allocate or release one', async (t) => {
+  const { studio, calls, tasks, store, enqueue, action } = app(t)
+  await assert.rejects(enqueue('no-instance.pt'), /就绪/)
+  assert.equal(calls.length, 0)
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  await assert.rejects(enqueue('unknown.pt', 'comfy-0123456789abcdef'), /就绪/)
   await enqueue('a.pt')
   await enqueue('b.pt')
-  await until(() => !studio.busy)
+  await until(() => !studio.state.queueState)
   assert.deepEqual(tasks, ['a.pt', 'b.pt'])
+  assert(!calls.some(([cmd]) => cmd === 'stop'))
+  await action({ type: 'stop', instance: latest(studio).id })
   for (const cmd of ['new', 'drivemount', 'stop'])
     assert.equal(calls.filter((a) => a[0] === cmd).length, 1)
   assert.deepEqual(calls.find((a) => a[0] === 'new')?.slice(3), [])
@@ -288,21 +339,23 @@ test('CPU queue is serial and uses one mount; ticket and session are cleaned', a
 })
 test('canvas owns its VM; downloads do not remount or stop it', async (t) => {
   const { studio, calls, store, action, enqueue } = app(t)
-  await action({ type: 'start', gpu: 'L4', autoOpen: false })
-  await until(() => studio.state.phase === 'ready')
-  const name = studio.state.canvas!.name
+  await action({ type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const name = latest(studio).session!.name
   assert(calls.some((c) => c.join(' ') === `new -s ${name} --gpu L4`))
   await enqueue('test.pt')
   await until(() => studio.state.queue[0].status === 'done' && !studio.state.queueState)
   assert.equal(calls.filter((c) => c[0] === 'drivemount').length, 1)
   assert.equal(calls.filter((c) => c[0] === 'new').length, 1)
   assert(!calls.some((c) => c[0] === 'stop'))
-  await action({ type: 'stop' })
+  await action({ type: 'stop', instance: latest(studio).id })
   assert(calls.some((c) => c.join(' ') === 'stop -s ' + name))
   assert.deepEqual(store.read('sessions.json', null), {})
 })
 test('queue pause, cancel, retry and duplicate handling', async (t) => {
   const { studio, action, enqueue, tasks } = app(t)
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
   await action({ type: 'pause' })
   await enqueue('a.pt')
   await assert.rejects(enqueue('a.pt'))
@@ -312,21 +365,22 @@ test('queue pause, cancel, retry and duplicate handling', async (t) => {
   await action({ type: 'retry', id })
   assert.equal(tasks.length, 0)
   await action({ type: 'resume' })
-  await until(() => !studio.busy)
+  await until(() => !studio.state.queueState)
   assert.deepEqual(tasks, ['a.pt'])
+  await studio.shutdown()
 })
-test('failure to release is persisted and blocks new assignment until retried', async (t) => {
+test('failure to release is persisted and cannot be cleared using only the app ID', async (t) => {
   const { studio, action, store, calls } = app(t)
   const run = studio.cli.run.bind(studio.cli)
   studio.cli.run = async (args, opts) => {
     if (['drivemount', 'stop'].includes(args[0])) throw Error('offline')
     return run(args, opts)
   }
-  await action({ type: 'start', gpu: 'G4', autoOpen: false })
-  await until(() => studio.state.phase === 'recovery')
-  const name = studio.state.canvas!.name
+  await action({ type: 'start', appId: 'comfyui', gpu: 'G4', autoOpen: false })
+  await until(() => latest(studio).phase === 'recovery')
+  const name = latest(studio).session!.name
   assert(readFileSync(join(store.root, 'sessions.json'), 'utf8').includes(name))
-  await assert.rejects(action({ type: 'start', gpu: 'CPU', autoOpen: false }))
+  await assert.rejects(action({ type: 'stop', instance: 'comfyui' }), /不存在/)
   assert.equal(calls.filter((c) => c[0] === 'new').length, 1)
   assert.equal(await studio.shutdown(), false)
   studio.cli.run = run
@@ -337,16 +391,16 @@ test('balance guard; startup cancellation finishes allocation then releases', as
   const { studio, calls, action } = app(t)
   const run = studio.cli.run.bind(studio.cli)
   studio.cli.run = async () => usage.replace('1,234.56', '0')
-  await action({ type: 'start', gpu: 'G4', autoOpen: false })
-  await until(() => studio.state.phase === 'idle')
+  await action({ type: 'start', appId: 'comfyui', gpu: 'G4', autoOpen: false })
+  await until(() => latest(studio).phase === 'idle')
   assert(!studio.busy)
   studio.cli.run = async (args, opts) => {
     if (args[0] === 'new') await delay(40)
     return run(args, opts)
   }
-  await action({ type: 'start', gpu: 'CPU', autoOpen: false })
-  await until(() => studio.state.phase === 'creating')
-  await action({ type: 'stop' })
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'creating')
+  await action({ type: 'stop', instance: latest(studio).id })
   assert.deepEqual(
     calls.filter((a) => a[0] !== 'usage').map((a) => a[0]),
     ['new', 'stop']
@@ -434,12 +488,12 @@ test('a cancelled Drive consent stops only the pending assignment', async (t) =>
     if (args[0] === 'drivemount') throw Error('Cancelled')
     return run(args, opts)
   }
-  await action({ type: 'start', gpu: 'L4', autoOpen: true })
+  await action({ type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: true })
   await until(() => !studio.busy)
   const stops = calls.filter((c) => c[0] === 'stop')
   assert.equal(stops.length, 1)
   assert.equal(stops[0][2], calls.find((c) => c[0] === 'new')![2])
-  assert.equal(studio.state.phase, 'idle')
+  assert.equal(latest(studio).phase, 'idle')
 })
 test('rebuilds per-model JSON cache from multiple remote records', async (t) => {
   const { studio, action, store } = app(t)
@@ -464,9 +518,321 @@ test('rebuilds per-model JSON cache from multiple remote records', async (t) => 
       )
     return run(args, opts)
   }
-  await action({ type: 'start', gpu: 'CPU', autoOpen: false })
-  await until(() => studio.state.phase === 'ready')
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
   assert.equal(studio.state.modelCount, 2)
   assert.equal(store.read<unknown[]>('models.json', []).length, 2)
   assert.equal(await studio.shutdown(), true)
+})
+
+const definitions = {
+  ...applications,
+  demo: {
+    name: 'Demo',
+    sessionPrefix: 'demo',
+    script: 'demo',
+    remotePort: 9000,
+    preferences: () => ({ port: 9001 }),
+    launchOptions: (session, _settings, restart) => ({ folder: session.folder, restart }),
+    probe: async () => {}
+  }
+} satisfies Record<string, Application>
+
+test('concurrent tunnels cannot probe or forward another app on the same preferred port', async (t) => {
+  const { studio, store } = app(t)
+  const forwards: string[] = []
+  const probed: number[] = []
+  studio.cli.spawn = (_bin, args) => {
+    forwards.push(args[args.indexOf('-L') + 1])
+    const child = new ChildProcess() as ChildProcessWithoutNullStreams
+    child.stderr = new PassThrough()
+    return child
+  }
+  const first = new Tunnel(
+    store,
+    studio.cli,
+    { ...applications.comfyui, probe: async (port) => probed.push(port) },
+    () => {}
+  )
+  const second = new Tunnel(
+    store,
+    studio.cli,
+    { ...definitions.demo, probe: async (port) => probed.push(port) },
+    () => {}
+  )
+  const { signal } = new AbortController()
+  try {
+    const port = await first.connect('comfy-0123456789abcdef', 0, signal)
+    const other = await second.connect('demo-0123456789abcdef', port, signal)
+    assert.notEqual(port, other)
+    assert.deepEqual(probed, [port, other])
+    assert.deepEqual(forwards, [
+      `127.0.0.1:${port}:127.0.0.1:8188`,
+      `127.0.0.1:${other}:127.0.0.1:9000`
+    ])
+  } finally {
+    first.close()
+    second.close()
+  }
+})
+
+test('cancelling an app queued for Drive authorization leaves the first allocation alone', async (t) => {
+  const { studio, action, calls } = app(t, definitions)
+  const run = studio.cli.run.bind(studio.cli)
+  let unblock!: () => void
+  const pending = new Promise<void>((resolve) => {
+    unblock = resolve
+  })
+  studio.cli.run = async (args, opts) => {
+    if (args[0] === 'drivemount') await pending
+    return run(args, opts)
+  }
+  await action({ type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: false })
+  await until(() => latest(studio).phase === 'mounting')
+  await action({ type: 'start', appId: 'demo', gpu: 'CPU', autoOpen: false })
+  await action({ type: 'stop', instance: latest(studio, 'demo').id })
+  assert.equal(latest(studio, 'demo'), undefined)
+  unblock()
+  await until(() => latest(studio).phase === 'ready')
+  assert.equal(calls.filter(([cmd]) => cmd === 'new').length, 1)
+  assert.equal(await studio.shutdown(), true)
+})
+
+test('two applications run independently and only the chosen VM handles the download', async (t) => {
+  const { studio, store, action, calls, enqueue } = app(t, definitions)
+  const exec = studio.cli.exec.bind(studio.cli)
+  let launches = 0
+  studio.cli.exec = async (name, script, options, opts) => {
+    if (typeof script === 'object' && script.start === 'demo') {
+      assert.match(name, /^demo-/)
+      assert.deepEqual(options, { folder: 'Comfy-Colab', restart: launches++ > 0 })
+      return 'STUDIO_READY'
+    }
+    return exec(name, script, options, opts)
+  }
+  await assert.rejects(action({ type: 'start', appId: '__proto__', gpu: 'CPU', autoOpen: false }))
+  await Promise.all(
+    ['comfyui', 'demo'].map((appId) => action({ type: 'start', appId, gpu: 'L4', autoOpen: false }))
+  )
+  const comfyui = latest(studio)
+  const demo = latest(studio, 'demo')
+  await until(() => comfyui.phase === 'ready' && demo.phase === 'ready')
+  assert.equal(comfyui.port, 8188)
+  assert.equal(demo.port, 9001)
+  assert.equal(calls.filter(([cmd]) => cmd === 'new').length, 2)
+  assert.deepEqual(store.sessions(definitions).owned, [
+    { appId: 'comfyui', session: comfyui.session },
+    { appId: 'demo', session: demo.session }
+  ])
+  await enqueue('demo.pt', demo.session!.name)
+  await assert.rejects(action({ type: 'stop', instance: latest(studio, 'demo').id }), /正在下载/)
+  await action({ type: 'stop', instance: latest(studio).id })
+  await until(() => !studio.state.queueState)
+  assert.equal(studio.state.queue[0].status, 'done')
+  assert.equal(calls.find(([cmd]) => cmd === 'upload')?.[2], demo.session!.name)
+  assert.equal(comfyui.phase, 'idle')
+  assert.equal(demo.phase, 'ready')
+  await action({ type: 'restart', instance: latest(studio, 'demo').id })
+  await until(() => demo.phase === 'ready')
+  assert.equal(launches, 2)
+  assert.equal(await studio.shutdown(), true)
+  assert.equal(calls.filter(([cmd]) => cmd === 'stop').length, 2)
+  assert.deepEqual(store.read('sessions.json', null), {})
+})
+
+test('same-app instances own independent lifecycles, download locks and durable identities', async (t) => {
+  const { studio, store, calls, action, enqueue } = app(t)
+  await Promise.all(
+    ['主画布', '测试画布'].map((label) =>
+      action({ type: 'start', appId: 'comfyui', label, gpu: 'L4', autoOpen: false })
+    )
+  )
+  const [first, second] = Object.values(studio.state.instances)
+  await until(() => first.phase === 'ready' && second.phase === 'ready')
+  assert.notEqual(first.id, second.id)
+  assert.equal(first.session?.name, first.id)
+  assert.equal(second.session?.name, second.id)
+  assert.equal(calls.filter(([cmd]) => cmd === 'new').length, 2)
+  assert.equal(calls.filter(([cmd]) => cmd === 'drivemount').length, 2)
+  const snapshot = store.read('sessions.json', {})
+  await enqueue('only-second.pt', second.id)
+  await assert.rejects(action({ type: 'restart', instance: second.id }), /正在下载/)
+  await assert.rejects(action({ type: 'stop', instance: second.id }), /正在下载/)
+  await action({ type: 'restart', instance: first.id })
+  await until(() => first.phase === 'ready' && !studio.state.queueState)
+  assert.equal(calls.find(([cmd]) => cmd === 'upload')?.[2], second.id)
+  assert.equal(studio.state.logs.find((l) => l.text.includes('原实例重启'))?.instance, first.id)
+  assert.equal(studio.state.logs.find((l) => l.text.includes('开始下载'))?.instance, second.id)
+  await action({ type: 'stop', instance: first.id })
+  await assert.rejects(action({ type: 'stop', instance: first.id }), /不存在/)
+  assert.equal(second.phase, 'ready')
+  assert.equal(calls.filter(([cmd]) => cmd === 'stop').length, 1)
+  assert.equal(calls.find(([cmd]) => cmd === 'stop')?.[2], first.id)
+  assert.deepEqual(Object.keys(studio.state.instances), [second.id])
+  assert.equal(await studio.shutdown(), true)
+
+  const restored = app(t, applications, (s) => s.write('sessions.json', snapshot))
+  const recovered = Object.values(restored.studio.state.instances)
+  assert.deepEqual(
+    recovered.map((item) => item.id),
+    [first.id, second.id]
+  )
+  assert.deepEqual(
+    recovered.map((item) => item.label),
+    ['主画布', '测试画布']
+  )
+  assert(recovered.every((item) => item.phase === 'recovery'))
+  await restored.action({ type: 'reconnect', instance: second.id })
+  await until(() => recovered[1].phase === 'ready')
+  assert.equal(recovered[0].phase, 'recovery')
+  assert(!restored.calls.some(([cmd]) => cmd === 'new'))
+  assert(await restored.studio.shutdown())
+  assert.equal(restored.calls.filter(([cmd]) => cmd === 'stop').length, 2)
+})
+
+test('session restore refuses duplicate IDs and invalid labels before any VM command', async (t) => {
+  const { action, calls, store } = app(t)
+  await assert.rejects(
+    action({ type: 'start', appId: 'comfyui', label: 'a'.repeat(33), gpu: 'L4', autoOpen: false })
+  )
+  const row = {
+    appId: 'comfyui',
+    session: {
+      name: 'comfy-0123456789abcdef',
+      gpu: 'CPU',
+      since: 123,
+      folder: 'Project',
+      mounted: true
+    }
+  }
+  store.write('sessions.json', { instances: [row, row] })
+  assert.throws(() => store.sessions(applications), /重复/)
+  assert.equal(calls.length, 0)
+})
+
+test('shutdown releases all recovered VMs and keeps only unconfirmed ones for retry', async (t) => {
+  const fields = { gpu: 'T4', since: 123, folder: 'Comfy-Colab', mounted: true }
+  const comfyui = { ...fields, name: 'comfy-0123456789abcdef' }
+  const demo = { ...fields, name: 'demo-abcdef0123456789' }
+  const { studio, calls, store } = app(t, definitions, (storage) => {
+    storage.write('sessions.json', { apps: { comfyui, demo } })
+  })
+  const run = studio.cli.run.bind(studio.cli)
+  studio.cli.run = async (args, opts) => {
+    if (args[0] === 'stop' && args[2] === demo.name) throw Error('offline')
+    return run(args, opts)
+  }
+  assert.equal(await studio.shutdown(), false)
+  assert.equal(latest(studio), undefined)
+  assert.equal(latest(studio, 'demo').phase, 'recovery')
+  assert.deepEqual(store.read('sessions.json', null), {
+    instances: [{ appId: 'demo', session: demo }]
+  })
+  studio.cli.run = run
+  assert.equal(await studio.shutdown(), true)
+  assert.deepEqual(
+    calls.filter(([cmd]) => cmd === 'stop').map((args) => args[2]),
+    [comfyui.name, demo.name]
+  )
+  assert.deepEqual(store.read('sessions.json', null), {})
+})
+
+test('a queued download never switches VMs until reassigned, even for the same app', async (t) => {
+  const { studio, action, enqueue, calls, tasks } = app(t)
+  const start = async () => {
+    await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+    await until(() => latest(studio).phase === 'ready')
+    return latest(studio).session!.name
+  }
+  const first = await start()
+  await action({ type: 'pause' })
+  await enqueue('queued.pt')
+  await action({ type: 'stop', instance: latest(studio).id })
+  const second = await start()
+  assert.notEqual(first, second)
+  await action({ type: 'resume' })
+  await until(() => studio.state.queuePaused)
+  assert.deepEqual(tasks, [])
+  const id = studio.state.queue[0].id
+  await assert.rejects(action({ type: 'assign', id, instance: first }))
+  await action({ type: 'assign', id, instance: second })
+  await action({ type: 'resume' })
+  await until(() => !studio.state.queueState)
+  assert.deepEqual(tasks, ['queued.pt'])
+  assert.equal(calls.find(([cmd]) => cmd === 'upload')?.[2], second)
+  await studio.shutdown()
+})
+
+test('project files can use subdirectories or the root without entering the model index', async (t) => {
+  const { studio, action, enqueue } = app(t)
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const instance = latest(studio).session!.name
+  const file = (folder: string, name: string) =>
+    action({
+      type: 'enqueue',
+      instance,
+      selection: { ...sample, destination: 'file', folder, name }
+    })
+  for (const folder of ['../x', 'metadata/models', 'x//y', '/abs', 'x\\y', '.secret'])
+    await assert.rejects(file(folder, 'config.json'))
+  await file('datasets/样本', 'config.json')
+  await file('', 'README')
+  await until(() => !studio.state.queueState)
+  assert(studio.state.queue.every((task) => task.status === 'done'))
+  assert.equal(studio.state.modelCount, 0)
+  await action({ type: 'pause' })
+  await enqueue('same.pt')
+  await assert.rejects(file('models/loras/风格', 'same.pt'), /相同保存路径/)
+  await file('loras/风格', 'same.pt')
+  await studio.shutdown()
+})
+
+test('legacy settings, canvas and leftover CPU are recoverable without allocating any VM', async (t) => {
+  const canvas = {
+    name: 'comfy-0123456789abcdef',
+    gpu: 'T4',
+    mounted: true,
+    folder: 'Old',
+    since: 123,
+    version: 'v0.48.0'
+  }
+  const cpu = {
+    name: 'comfy-dl-0123456789abcdef',
+    gpu: 'CPU',
+    mounted: true,
+    folder: 'Old',
+    since: 456
+  }
+  const { studio, action, store, calls } = app(t, definitions, (storage) => {
+    storage.write('settings.json', {
+      customNodes: true,
+      port: 9123,
+      version: 'v0.48.0',
+      driveFolder: 'Old',
+      reuse: false
+    })
+    storage.write('sessions.json', { canvas, cpu })
+  })
+  assert.equal(studio.state.settings.apps.comfyui.customNodes, true)
+  assert.equal(studio.state.settings.apps.comfyui.port, 9123)
+  assert.equal(latest(studio).phase, 'recovery')
+  assert.equal(latest(studio, 'demo'), undefined)
+  await action({ type: 'retryStop' })
+  assert.deepEqual(store.read('sessions.json', null), {
+    instances: [{ appId: 'comfyui', session: canvas }]
+  })
+  await action({ type: 'reconnect', instance: latest(studio).id })
+  await until(() => latest(studio).phase === 'ready')
+  assert.equal(latest(studio).port, 9123)
+  await action({ type: 'settings', settings: studio.state.settings })
+  assert.deepEqual(store.settings(), studio.state.settings)
+  assert.equal(await studio.shutdown(), true)
+  assert.deepEqual(
+    calls.filter(([cmd]) => cmd === 'stop').map((args) => args[2]),
+    [cpu.name, canvas.name]
+  )
+  assert(!calls.some(([cmd]) => cmd === 'new'))
+  store.write('sessions.json', { apps: { demo: canvas } })
+  assert.throws(() => store.sessions(definitions))
 })

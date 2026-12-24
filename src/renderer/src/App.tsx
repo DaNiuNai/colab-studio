@@ -12,6 +12,7 @@ import {
   Settings2,
   X
 } from 'lucide-react'
+import { instanceTitle } from './apps'
 import type { Action, State } from '../../shared/types'
 import logo from './assets/brand.svg'
 import { Dashboard } from './Dashboard'
@@ -24,6 +25,8 @@ const icons = [LayoutDashboard, Download, ScrollText, Settings2]
 
 function App() {
   const [s, set] = useState<State>()
+  const [logInstance, setLogInstance] = useState<string>()
+  const [downloadInstance, setDownloadInstance] = useState<string>()
   const [page, go] = useState(0),
     [fold, collapse] = useState(false),
     [dialog, newTask] = useState(false)
@@ -58,7 +61,13 @@ function App() {
     }
   }
   if (!s) return <div className="empty">{error || '正在载入工作台…'}</div>
-  const add = (): void => newTask(true)
+  const add = (instance?: string): void => {
+    setDownloadInstance(instance)
+    newTask(true)
+  }
+  const instances = Object.values(s.instances)
+  const mounting = instances.find((item) => item.phase === 'mounting')
+  const live = instances.filter((item) => item.phase === 'ready' || item.phase === 'recovery')
   const count = s.queue.filter((t) => ['running', 'queued'].includes(t.status)).length
   const mac = window.studio.platform === 'darwin'
   const status = s.accountError
@@ -74,11 +83,15 @@ function App() {
       <button
         key={i}
         className={'nav ' + (page === i ? 'active' : '')}
-        onClick={() => go(i)}
+        onClick={() => {
+          setLogInstance(undefined)
+          go(i)
+        }}
         title={pages[i]}
       >
         <Icon />
         <span>{pages[i]}</span>
+        {i === 0 && live.length > 0 && <b>{live.length}</b>}
         {i === 1 && !!count && <b>{count}</b>}
       </button>
     )
@@ -92,11 +105,28 @@ function App() {
         </div>
         <nav>{[0, 1, 2].map(nav)}</nav>
         <div className="grow" />
-        {s.phase === 'ready' && !fold && (
-          <button className="asideLive" onClick={() => run({ type: 'open' })}>
-            <i />
-            {s.canvas?.gpu} · 运行中 <ArrowUpRight />
-          </button>
+        {!fold && live.length > 0 && (
+          <div className="instanceLinks">
+            {live.map((item) => {
+              const ready = item.phase === 'ready'
+              return (
+                <button
+                  key={item.id}
+                  className={'asideLive' + (ready ? '' : ' interrupted')}
+                  title={(ready ? '打开 ' : '查看中断的实例 ') + instanceTitle(item)}
+                  onClick={() => {
+                    if (ready) void run({ type: 'open', instance: item.id })
+                    else go(0)
+                  }}
+                >
+                  <i />
+                  <span className="truncate">{item.label || item.gpu}</span>
+                  <span className="shrink-0">#{item.id.slice(-6)}</span>
+                  <ArrowUpRight />
+                </button>
+              )
+            })}
+          </div>
         )}
         {nav(3)}
         <div className="account">
@@ -138,7 +168,7 @@ function App() {
             <RefreshCw className={s.refreshing ? 'spin' : ''} />
           </button>
           {page !== 1 && (
-            <button className="btn compact" onClick={add}>
+            <button className="btn compact" onClick={() => add()}>
               <Plus />
               新建下载
             </button>
@@ -151,13 +181,16 @@ function App() {
                 state={s}
                 run={run}
                 gotoDownloads={() => go(1)}
-                gotoLogs={() => go(2)}
+                gotoLogs={(id) => {
+                  setLogInstance(id)
+                  go(2)
+                }}
                 add={add}
               />
             ) : page === 1 ? (
-              <Downloads state={s} run={run} add={add} />
+              <Downloads state={s} run={run} add={() => add()} gotoDashboard={() => go(0)} />
             ) : page === 2 ? (
-              <Logs state={s} run={run} />
+              <Logs key={logInstance} initialInstance={logInstance} state={s} run={run} />
             ) : (
               <Preferences state={s} run={run} />
             )}
@@ -167,8 +200,13 @@ function App() {
       <DirectoryOptions />
       {dialog && (
         <AddDownload
+          initialInstance={downloadInstance}
           state={s}
           close={() => newTask(false)}
+          gotoDashboard={() => {
+            newTask(false)
+            go(0)
+          }}
           finish={() => {
             newTask(false)
             go(1)
@@ -178,7 +216,10 @@ function App() {
       {s.auth && !s.closing && (
         <Modal
           title="挂载 Google Drive"
-          hint="请在浏览器中选择与本机 Colab CLI 相同的账号，完成云盘授权后回到这里。挂载权限覆盖整个 Drive。"
+          hint={
+            (mounting ? instanceTitle(mounting) + ' 正在挂载云盘。' : '') +
+            '请在浏览器中选择与本机 Colab CLI 相同的账号，完成云盘授权后回到这里。挂载权限覆盖整个 Drive。'
+          }
         >
           {s.auth.canOpen && (
             <button className="link" onClick={() => run({ type: 'authOpen' })}>

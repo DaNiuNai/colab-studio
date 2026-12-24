@@ -10,7 +10,7 @@ import {
   Trash2,
   Folder
 } from 'lucide-react'
-import type { Action, State, Task } from '../../../shared/types'
+import { downloadPath, type Action, type State, type Task } from '../../../shared/types'
 
 export type Run = (action: Action) => Promise<boolean>
 export interface Props {
@@ -37,6 +37,25 @@ export function Clock({ since }: { since: number }) {
     return () => clearInterval(id)
   }, [])
   return <>{duration((now - since) / 1000)}</>
+}
+export function Row({
+  label,
+  hint,
+  children
+}: {
+  label: string
+  hint?: string
+  children: ReactNode
+}) {
+  return (
+    <div className="prefRow row">
+      <div>
+        <h3>{label}</h3>
+        {hint && <small>{hint}</small>}
+      </div>
+      {children}
+    </div>
+  )
 }
 export function Switch({
   value,
@@ -111,7 +130,17 @@ export function ErrorLine({ text }: { text?: string }) {
     </div>
   ) : null
 }
-export function TaskRow({ t, run, small = false }: { t: Task; run: Run; small?: boolean }) {
+export function TaskRow({
+  t,
+  run,
+  small = false,
+  children
+}: {
+  t: Task
+  run: Run
+  small?: boolean
+  children?: ReactNode
+}) {
   const running = t.status === 'running',
     waiting = t.status === 'queued',
     progress = t.bytes ? Math.min((t.received / t.bytes) * 100, 100) : 0
@@ -133,8 +162,8 @@ export function TaskRow({ t, run, small = false }: { t: Task; run: Run; small?: 
         </div>
         <div className="taskMeta">
           <Folder size={12} />
-          <span className="truncate" title={t.project + '/models/' + t.folder}>
-            {t.folder}
+          <span className="truncate" title={t.project + '/' + downloadPath(t)}>
+            {t.destination === 'file' ? t.folder || '项目根目录' : 'models/' + t.folder}
           </span>
           <span>·</span>
           <span>{t.source}</span>
@@ -152,6 +181,7 @@ export function TaskRow({ t, run, small = false }: { t: Task; run: Run; small?: 
         )}
         {t.error && !small && <div className="textError">{t.error}</div>}
       </div>
+      {children}
       <div className="text-right">
         <span className={'taskStatus ' + t.status}>
           {running ? <LoaderCircle className="spin" /> : t.status === 'done' ? <Check /> : null}

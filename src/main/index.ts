@@ -53,7 +53,13 @@ const open = (url: string): void => {
       u.protocol === 'https:' &&
       ['accounts.google.com', 'colab.research.google.com'].includes(u.hostname)
     ) &&
-    !(u.protocol === 'http:' && u.hostname === '127.0.0.1' && Number(u.port) === studio.state.port)
+    !(
+      u.protocol === 'http:' &&
+      u.hostname === '127.0.0.1' &&
+      Object.values(studio.state.instances).some(
+        (app) => app.phase === 'ready' && app.port === Number(u.port)
+      )
+    )
   )
     return
   void shell
@@ -70,7 +76,7 @@ async function close(): Promise<void> {
         title: '退出 Colab Studio',
         message: '停止实例并退出？',
         detail:
-          '正在进行的生成和下载会中断。请先在 ComfyUI 中保存工作流。应用将同步云盘并释放自己创建的实例。',
+          '所有运行中的应用和下载都会中断。请先保存工作。Colab Studio 将同步云盘并释放自己创建的所有实例。',
         buttons: ['取消', '停止并退出'],
         defaultId: 0,
         cancelId: 0

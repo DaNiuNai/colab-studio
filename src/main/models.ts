@@ -266,7 +266,7 @@ export class Models {
   async prepare(
     input: Selection
   ): Promise<Omit<Task, 'id' | 'created' | 'status' | 'received' | 'project'>> {
-    checkPath(input.folder, input.name)
+    checkPath(input.folder, input.name, input.destination)
     const page = parseSource(input.url)
     const info = await this.parse(input.url)
     const v = info.versions.find((x) => x.id === input.version),

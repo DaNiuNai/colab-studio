@@ -1,3 +1,5 @@
+import { appDefaults } from './apps'
+
 export const hardware = ['CPU', 'T4', 'L4', 'A100', 'G4'] as const
 export type GPU = (typeof hardware)[number]
 export const folders = [
@@ -17,20 +19,15 @@ export const defaults = {
   gpu: 'L4' as GPU,
   autoOpen: true,
   cli: '',
-  port: 8188,
   driveFolder: 'Comfy-Colab',
-  version: 'v0.49.0',
-  customNodes: false,
-  manager: true,
-  restoreDeps: true,
-  disablePartnerNodes: true,
-  reuse: true,
+  apps: appDefaults,
   proxy: 'http://127.0.0.1:10808',
   defaultFolder: 'checkpoints'
 }
 export type Settings = typeof defaults
 export type Phase =
   | 'idle'
+  | 'waiting'
   | 'checking'
   | 'creating'
   | 'mounting'
@@ -49,6 +46,7 @@ export type Session = {
   folder: string
   mounted: boolean
   version?: string
+  output?: string
 }
 export type Resources = {
   gpu: string
@@ -77,12 +75,18 @@ export type Version = {
 }
 export type Catalog = { source: string; title: string; versions: Version[] }
 export type Selection = {
+  destination?: 'model' | 'file'
   url: string
   version?: number
   file?: number
   folder: string
   name: string
   sha?: string
+}
+export function downloadPath(item: Pick<Selection, 'destination' | 'folder' | 'name'>): string {
+  return [item.destination === 'file' ? '' : 'models', item.folder, item.name]
+    .filter(Boolean)
+    .join('/')
 }
 export type ModelMeta = {
   title: string
@@ -95,6 +99,7 @@ export type ModelMeta = {
   page: string
 }
 export type Task = Selection & {
+  instance?: string
   meta?: ModelMeta
   id: string
   created: number
@@ -121,22 +126,34 @@ export type ModelInfo = {
 export type Level = 'info' | 'success' | 'warning' | 'error'
 export type Log = {
   time: number
-  area: '系统' | '实例' | '下载' | 'ComfyUI'
+  area: string
+  instance?: string
   level: Level
   text: string
 }
-export type State = {
-  settings: Settings
+export type InstanceInfo = {
+  id: string
+  appId: string
+  gpu: GPU
+  label?: string
+}
+export type InstanceState = InstanceInfo & {
   phase: Phase
-  usage?: Usage
-  refreshing: boolean
-  accountError?: string
-  canvas?: Session
-  cpu?: Session
+  hasStats: boolean
+  session?: Session
   port?: number
   stats?: Resources
   error?: string
-  nodeWarning?: string
+  warning?: string
+}
+export type State = {
+  settings: Settings
+  instances: Record<string, InstanceState>
+  usage?: Usage
+  refreshing: boolean
+  accountError?: string
+  cpu?: Session
+  error?: string
   queue: Task[]
   logs: Log[]
   queueState: string
@@ -147,15 +164,25 @@ export type State = {
   home: string
   modelCount: number
 }
+export function downloadTargets(state: State) {
+  return Object.values(state.instances).flatMap(({ appId, label, phase, session }) =>
+    phase === 'ready' && session?.mounted && session.folder === state.settings.driveFolder
+      ? [{ appId, label, session }]
+      : []
+  )
+}
+export function isDownloading(state: State, session?: Session): boolean {
+  return (
+    !!session &&
+    state.queue.some((task) => task.status === 'running' && task.instance === session.name)
+  )
+}
 export type Action =
-  | { type: 'start'; gpu: GPU; autoOpen: boolean }
+  | { type: 'start'; appId: string; gpu: GPU; autoOpen: boolean; label?: string }
+  | { type: 'stop' | 'open' | 'reconnect' | 'restart'; instance: string }
   | {
       type:
-        | 'stop'
-        | 'open'
         | 'refresh'
-        | 'reconnect'
-        | 'restart'
         | 'clearLogs'
         | 'openFolder'
         | 'authOpen'
@@ -167,7 +194,8 @@ export type Action =
         | 'clearCompleted'
     }
   | { type: 'settings'; settings: Settings; key?: string }
-  | { type: 'enqueue'; selection: Selection }
+  | { type: 'enqueue'; selection: Selection; instance: string }
+  | { type: 'assign'; id: string; instance: string }
   | { type: 'cancel' | 'retry' | 'remove'; id: string }
 export interface Bridge {
   state: () => Promise<State>

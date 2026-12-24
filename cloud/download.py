@@ -1,8 +1,8 @@
-def validate_destination(folder, name=None):
-    parts = folder.split("/")
-    if name is not None:
-        parts.append(name)
-    for part in parts:
+def validate_destination(project, folder, name, destination):
+    if destination not in {"model", "file"}:
+        raise ValueError("未知下载类型。")
+    parts = [] if destination == "file" and not folder else folder.split("/")
+    for part in [project, *parts, name]:
         if (
             not part
             or part.startswith(".")
@@ -12,12 +12,19 @@ def validate_destination(folder, name=None):
             or not part.isprintable()
             or len(part.encode()) > 255
         ):
-            raise ValueError("请输入 models 下的相对子目录和单独的文件名，不允许隐藏文件或路径跳转。")
-    if folder.split("/")[0].lower() in {"comfy-colab", "models"}:
+            raise ValueError("请输入相对目录和单独的文件名，不允许隐藏文件或路径跳转。")
+    if destination == "file":
+        if (parts[0] if parts else name).lower() == "metadata":
+            raise ValueError("metadata 是项目索引目录，请选择其他位置。")
+        return parts
+    if parts[0].lower() in {"comfy-colab", "models"}:
         raise ValueError("请从 models 的下一级开始填写，例如 loras 或 loras/风格。")
+    return ["models", *parts]
 
 
-def download_on_colab(url, folder, name, expected, project, cancel, drive_root="/content/drive/MyDrive"):
+def download_on_colab(
+    url, folder, name, expected, project, cancel, drive_root="/content/drive/MyDrive", destination="model"
+):
     """Only this function and path validation are sent to the Colab kernel."""
     import hashlib
     import tempfile
@@ -27,14 +34,14 @@ def download_on_colab(url, folder, name, expected, project, cancel, drive_root="
 
     import requests
 
-    validate_destination(folder, name)
+    parts = validate_destination(project, folder, name, destination)
     parent = Path(drive_root)
     if not parent.is_dir():
         raise RuntimeError("未找到已挂载的 Google Drive，下载已取消。")
-    for part in [project, "models", *folder.split("/")]:
+    for part in [project, *parts]:
         parent = parent / part
         if parent.is_symlink():
-            raise ValueError("项目及模型目录不能是符号链接。")
+            raise ValueError("项目及下载目录不能是符号链接。")
         parent.mkdir(exist_ok=True)
     target = parent / name
     if target.is_symlink():
@@ -80,12 +87,12 @@ def download_on_colab(url, folder, name, expected, project, cancel, drive_root="
             if response.status_code != 200:
                 raise RuntimeError(f"下载失败，HTTP {response.status_code}。请核对文件链接和访问权限。")
             mime = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
-            if mime.startswith("text/") or mime in {
-                "application/json",
-                "application/xhtml+xml",
-                "application/xml",
-            }:
-                raise RuntimeError("链接返回了网页或文本，请使用可公开下载的模型文件链接。")
+            if mime in {"text/html", "application/xhtml+xml"}:
+                raise RuntimeError("链接返回了网页，请换用实际文件链接。")
+            if destination == "model" and (
+                mime.startswith("text/") or mime in {"application/json", "application/xml"}
+            ):
+                raise RuntimeError("链接返回了文本，请使用可公开下载的模型文件链接。")
             total = int(response.headers.get("Content-Length", 0))
             if response.headers.get("Content-Encoding", "identity") != "identity":
                 total = 0
@@ -116,7 +123,7 @@ def download_on_colab(url, folder, name, expected, project, cancel, drive_root="
             raise RuntimeError("文件为空或下载长度不符。")
         checksum = digest.hexdigest()
         if expected and checksum != expected:
-            raise RuntimeError("SHA-256 校验失败，未保存模型。")
+            raise RuntimeError("SHA-256 校验失败，未保存文件。")
         if target.is_symlink() or target.exists():
             raise RuntimeError("下载期间出现同名文件，已保留原文件。")
         if cancel.exists():
@@ -141,31 +148,33 @@ def read_ticket(path):
         ticket.unlink(missing_ok=True)
 
 
-def run_download(options):
+def run_download(options, drive_root="/content/drive/MyDrive"):
     import hashlib
     import json
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
     from pathlib import Path
 
     cancel = Path(options["cancel"])
     try:
         url = read_ticket(options["ticket"])
+        destination = options.get("destination", "model")
         path, digest, skipped = download_on_colab(
-            url, options["folder"], options["name"], options["sha"], options["project"], cancel
+            url, options["folder"], options["name"], options["sha"], options["project"], cancel,
+            drive_root, destination,
         )
-        relative = options["folder"] + "/" + path.name
+        relative = "/".join(filter(None, (options["folder"], path.name)))
         info = {
             "path": relative,
             "name": path.name,
             "sha256": digest,
             "size": path.stat().st_size,
             "source": options["source"],
-            "date": datetime.now(timezone.utc).isoformat(),
+            "date": datetime.now(UTC).isoformat(),
         }
-        if options.get("meta"):
+        if destination == "model" and options.get("meta"):
             info["meta"] = options["meta"]
-        home = Path("/content/drive/MyDrive") / options["project"]
-        if not skipped:
+        if destination == "model" and not skipped:
+            home = Path(drive_root) / options["project"]
             metadata = home / "metadata" / "models"
             if not metadata.resolve().is_relative_to(home.resolve()):
                 raise ValueError("元数据目录超出项目范围。")
@@ -183,4 +192,5 @@ def run_download(options):
         cancel.unlink(missing_ok=True)
 
 
-run_download(globals()["studio_options"])
+if "studio_options" in globals():
+    run_download(globals()["studio_options"])

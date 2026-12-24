@@ -3,9 +3,12 @@ import { rmSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Resources } from '../shared/types'
+import type { Application } from './apps'
 import type { Store } from './storage'
 import { Cli, scrub } from './cli'
+
+// SSH binds after key generation. Other apps can request the same port in that gap.
+const reserved = new Set<number>()
 
 function listen(port: number): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -21,32 +24,20 @@ function listen(port: number): Promise<number> {
     })
   })
 }
-export async function stats(port: number): Promise<Resources> {
-  const resp = await fetch(`http://127.0.0.1:${port}/system_stats`, {
-    signal: AbortSignal.timeout(3300),
-    redirect: 'error'
-  })
-  const { devices, system } = await resp.json()
-  if (!resp.ok || !devices?.length || !system) throw Error('未收到 ComfyUI 设备信息。')
-  const d = devices[0]
-  return {
-    gpu: d.name,
-    free: d.vram_free,
-    total: d.vram_total,
-    ram: system.ram_total,
-    ramFree: system.ram_free
-  }
-}
 
 export class Tunnel {
   private child?: ChildProcessWithoutNullStreams
   private dir?: string
+  private port?: number
   constructor(
     private store: Store,
     private cli: Cli,
+    private app: Application,
     private lost: (msg: string) => void
   ) {}
   close(): void {
+    if (this.port) reserved.delete(this.port)
+    this.port = undefined
     const child = this.child
     this.child = undefined
     if (child?.pid && child.exitCode === null) {
@@ -68,12 +59,19 @@ export class Tunnel {
   }
   async connect(name: string, preferred: number, signal: AbortSignal): Promise<number> {
     this.close()
-    if (!/^comfy-[a-f0-9]{16}$/.test(name)) throw Error('会话名称无效。')
+    if (
+      !/^[a-z][a-z0-9]*-[a-f0-9]{16}$/.test(name) ||
+      !name.startsWith(this.app.sessionPrefix + '-')
+    )
+      throw Error('会话名称无效。')
     const command = basename(this.cli.bin)
     if (!/^[\w.-]+$/.test(command)) throw Error('CLI 文件名只能含字母、数字、下划线、点和短横线。')
-    const port = await listen(preferred).catch(() => listen(0))
-    const cwd = (this.dir = this.store.runFolder())
     try {
+      let port = await listen(preferred).catch(() => listen(0))
+      while (reserved.has(port)) port = await listen(0)
+      reserved.add(port)
+      this.port = port
+      const cwd = (this.dir = this.store.runFolder())
       await this.cli.run(
         ['-q', '-t', 'ed25519', '-N', '', '-f', './vm_key'],
         { cwd, signal, timeout: 20000 },
@@ -108,7 +106,7 @@ export class Tunnel {
           '-o',
           `ProxyCommand=${command} ssh --proxy-mode -s ${name} -i ./vm_key`,
           '-L',
-          `127.0.0.1:${port}:127.0.0.1:8188`,
+          `127.0.0.1:${port}:127.0.0.1:${this.app.remotePort}`,
           'root@colab-runtime'
         ],
         cwd
@@ -124,12 +122,15 @@ export class Tunnel {
       })
       child.on('close', () => {
         ended = true
-        if (this.child === child && ready) this.lost('SSH 连接已中断。' + error)
+        if (this.child === child && ready) {
+          this.close()
+          this.lost('SSH 连接已中断。' + error)
+        }
       })
       const deadline = Date.now() + 90000
       while (Date.now() < deadline && !ended) {
         signal.throwIfAborted()
-        const ok = await stats(port).then(
+        const ok = await this.app.probe(port).then(
           () => true,
           () => false
         )
@@ -140,7 +141,7 @@ export class Tunnel {
         }
         await sleep(550, undefined, { signal })
       }
-      throw Error('无法连接 ComfyUI。' + error)
+      throw Error(`无法连接 ${this.app.name}。` + error)
     } catch (e) {
       this.close()
       throw e
