@@ -13,7 +13,12 @@ for (const file of ['downloads', 'sessions', 'models'])
 const mock = (name, code) => writeFileSync(join(tmp, name), code)
 mock(
   'usage',
-  `console.log('Current balance: 123.45 compute units\\nUsage rate: 0.00/hr\\nActive assignments: 0')`
+  `const profile = process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME
+if (profile !== ${JSON.stringify(home)}) {
+  console.log('Enter the authorization code: ')
+  process.exit(1)
+}
+console.log('Current balance: 123.45 compute units\\nUsage rate: 0.00/hr\\nActive assignments: 0')`
 )
 mock('new', `console.log('Created mock runtime')`)
 mock(
@@ -63,6 +68,9 @@ try {
   await wait('启动 ComfyUI')
   assert.equal(await page.evaluate(async () => (await window.studio.state()).home), root)
   await wait('已连接')
+  await page.getByTitle('刷新用量').click()
+  await page.waitForFunction(async () => !(await window.studio.state()).refreshing)
+  assert.equal(await page.getByPlaceholder('一次性授权码').count(), 0)
   await shot('home')
   await click('G4')
   await click('启动 ComfyUI')
@@ -81,6 +89,7 @@ try {
   await page.locator('input[list=folders]').fill('loras/Anima')
   await page.getByPlaceholder('模型文件名及扩展名').fill('测试')
   await click('加入下载队列')
+  await wait('挂载 Google Drive')
   await wait('已完成授权')
   await app.evaluate(({ dialog, BrowserWindow }) => {
     dialog.showMessageBox = async (_win, options) => {

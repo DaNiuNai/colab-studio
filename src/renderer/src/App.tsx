@@ -27,8 +27,7 @@ function App() {
   const [page, go] = useState(0),
     [fold, collapse] = useState(false),
     [dialog, newTask] = useState(false)
-  const [error, setError] = useState(''),
-    [code, setCode] = useState('')
+  const [error, setError] = useState('')
   const content = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const unsub = window.studio.watch(set)
@@ -178,12 +177,8 @@ function App() {
       )}
       {s.auth && !s.closing && (
         <Modal
-          title={s.auth.kind === 'drive' ? '挂载 Google Drive' : '登录 Google Colab'}
-          hint={
-            s.auth.kind === 'drive'
-              ? '请在浏览器中选择与 Colab 相同的账号，完成云盘授权后回到这里。挂载权限覆盖整个 Drive。'
-              : '在浏览器中完成登录，将 Google 返回的一次性授权码粘贴到下方。'
-          }
+          title="挂载 Google Drive"
+          hint="请在浏览器中选择与本机 Colab CLI 相同的账号，完成云盘授权后回到这里。挂载权限覆盖整个 Drive。"
         >
           {s.auth.canOpen && (
             <button className="link" onClick={() => run({ type: 'authOpen' })}>
@@ -191,35 +186,12 @@ function App() {
               打开 Google 授权页面
             </button>
           )}
-          {s.auth.kind === 'login' && (
-            <input
-              className="mt-3"
-              type="password"
-              autoComplete="off"
-              placeholder="一次性授权码"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-          )}
           <div className="actions">
-            <button
-              className="btn"
-              onClick={() => {
-                setCode('')
-                void run({ type: 'authCancel' })
-              }}
-            >
+            <button className="btn" onClick={() => run({ type: 'authCancel' })}>
               取消
             </button>
-            <button
-              className="btn primary"
-              disabled={s.auth.kind === 'login' && !code.trim()}
-              onClick={() => {
-                void run({ type: 'authReply', value: code })
-                setCode('')
-              }}
-            >
-              {s.auth.kind === 'login' ? '确认登录' : '已完成授权'}
+            <button className="btn primary" onClick={() => run({ type: 'authReply' })}>
+              已完成授权
             </button>
           </div>
         </Modal>

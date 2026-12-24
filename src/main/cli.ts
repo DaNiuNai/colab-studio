@@ -39,7 +39,7 @@ export type RunOptions = {
   allowMissing?: boolean
 }
 export class Cli {
-  private prompt?: { child: ChildProcessWithoutNullStreams; link?: string; kind: 'drive' | 'login' }
+  private prompt?: { child: ChildProcessWithoutNullStreams; link?: string }
   constructor(
     private store: Store,
     private settings: () => Settings,
@@ -51,10 +51,10 @@ export class Cli {
     return this.settings().cli || 'colab'
   }
   env(): NodeJS.ProcessEnv {
-    const env = { ...process.env },
-      home = homedir(),
-      base = join(this.store.root, 'cli'),
-      tmp = this.store.temp
+    // The CLI and SSH ProxyCommand must see the same profile as a terminal login.
+    const env = { ...process.env }
+    const home = homedir()
+    const tmp = this.store.temp
     const path = env.PATH || env.Path || ''
     const dirs = [
       join(home, '.local', 'bin'),
@@ -64,18 +64,12 @@ export class Cli {
     ]
     if (process.platform === 'win32')
       dirs.push(join(env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH'))
-    if (isAbsolute(this.bin)) dirs.unshift(dirname(this.bin))
+    const preferred = isAbsolute(this.bin) ? [dirname(this.bin)] : []
     delete env.Path
     delete env.CIVITAI_API_KEY
     return {
       ...env,
-      PATH: [...dirs, path].join(delimiter),
-      USERPROFILE: base,
-      HOME: base,
-      XDG_CONFIG_HOME: join(base, '.config'),
-      XDG_CACHE_HOME: join(base, '.cache'),
-      APPDATA: base,
-      LOCALAPPDATA: base,
+      PATH: [...preferred, path, ...dirs].filter(Boolean).join(delimiter),
       TMP: tmp,
       TEMP: tmp,
       TMPDIR: tmp,
@@ -96,17 +90,17 @@ export class Cli {
       stdio: 'pipe'
     })
   }
-  auth(value?: string, open = false): void {
+  driveAuth(action: 'open' | 'confirm' | 'cancel'): void {
     const p = this.prompt
     if (!p) throw Error('当前没有待处理的授权。')
-    if (open) {
+    if (action === 'open') {
       if (p.link) this.open(p.link)
       return
     }
     this.prompt = undefined
     this.onPrompt(undefined)
-    if (value === undefined) p.child.kill()
-    else p.child.stdin.end((p.kind === 'drive' ? '' : value.trim()) + '\n')
+    if (action === 'cancel') p.child.kill()
+    else p.child.stdin.end('\n')
   }
   run(args: string[], opts: RunOptions = {}, bin = this.bin): Promise<string> {
     opts.signal?.throwIfAborted()
@@ -126,43 +120,43 @@ export class Cli {
       }, opts.timeout ?? 90000)
       opts.signal?.addEventListener('abort', abort, { once: true })
       child.stdin.on('error', () => {})
-      if (opts.input !== undefined) child.stdin.end(opts.input)
+      const mounting = args[0] === 'drivemount'
+      if (!mounting) child.stdin.end(opts.input)
       for (const stream of [child.stdout, child.stderr]) {
         let buffer = ''
         stream.setEncoding('utf8')
         stream.on('data', (chunk: string) => {
           const clean = stripVTControlCharacters(chunk)
           text = (text + clean).slice(-2_000_000)
+          if (/Enter the authorization code:|To authorize colab-cli, visit this URL/i.test(text)) {
+            failure = '本机 Colab CLI 需要登录。请在终端运行 colab usage 完成登录，然后刷新用量。'
+            child.kill()
+            return
+          }
           const lines = (buffer + clean).split(/[\r\n]/)
           buffer = lines.pop() || ''
           for (const line of lines) {
             const link = line.match(
               /https:\/\/(?:accounts\.google\.com|colab\.research\.google\.com)\/[^\s]+/i
             )?.[0]
-            if (link) {
+            if (mounting && link) {
               url = link
               if (this.prompt?.child === child && !this.prompt.link) {
                 this.prompt.link = url
-                this.onPrompt({ kind: this.prompt.kind, canOpen: true })
-                if (this.prompt.kind === 'login') this.open(url)
+                this.onPrompt({ canOpen: true })
               }
             }
             if (line.trim() && !link) opts.onLine?.(line.trim())
           }
-          if (
-            !sent &&
-            /Enter the authorization code:|Press Enter after you have granted access/i.test(text)
-          ) {
+          if (mounting && !sent && /Press Enter after you have granted access/i.test(text)) {
             sent = true
             if (this.prompt) {
               failure = '请先完成另一项授权。'
               child.kill()
               return
             }
-            const kind = /Enter the authorization code:/i.test(text) ? 'login' : 'drive'
-            this.prompt = { child, link: url, kind }
-            this.onPrompt({ kind, canOpen: !!url })
-            if (url && kind === 'login') this.open(url)
+            this.prompt = { child, link: url }
+            this.onPrompt({ canOpen: !!url })
           }
         })
       }

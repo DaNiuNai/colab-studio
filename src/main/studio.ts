@@ -115,7 +115,7 @@ export class Studio {
       cloud,
       (auth) => {
         if (auth && this.state.closing) {
-          this.cli.auth()
+          this.cli.driveAuth('cancel')
           return
         }
         this.update({ auth })
@@ -530,7 +530,7 @@ export class Studio {
   }
   async shutdown(): Promise<boolean> {
     this.update({ closing: true, queuePaused: true })
-    if (this.state.auth) this.cli.auth()
+    if (this.state.auth) this.cli.driveAuth('cancel')
     this.queueController?.abort()
     this.refreshController?.abort()
     this.controller?.abort()
@@ -575,17 +575,11 @@ export class Studio {
         this.update({ error: undefined })
         return
       case 'authOpen':
-        return this.cli.auth(undefined, true)
+        return this.cli.driveAuth('open')
       case 'authCancel':
-        return this.cli.auth()
+        return this.cli.driveAuth('cancel')
       case 'authReply':
-        return this.cli.auth(
-          z
-            .string()
-            .max(8192)
-            .regex(/^[^\r\n]*$/)
-            .parse(a.value)
-        )
+        return this.cli.driveAuth('confirm')
       case 'enqueue':
         return this.enqueue(a.selection)
       case 'pause':

@@ -69,7 +69,7 @@ export class Store {
   temp: string
   constructor(public root: string) {
     this.temp = join(root, 'tmp')
-    for (const dir of [root, this.temp, join(root, 'logs'), join(root, 'cli'), join(root, 'cache')])
+    for (const dir of [root, this.temp, join(root, 'logs'), join(root, 'cache')])
       mkdirSync(dir, { recursive: true, mode: 0o700 })
   }
   clearTemp(): void {

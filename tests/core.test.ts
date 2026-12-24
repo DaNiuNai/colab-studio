@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { catalog, parseSource, Models } from '../src/main/models'
 import { Store, checkPath } from '../src/main/storage'
-import { parseUsage, scrub } from '../src/main/cli'
+import { Cli, parseUsage, scrub } from '../src/main/cli'
 import { Studio } from '../src/main/studio'
 import type { Action, Selection } from '../src/shared/types'
 
@@ -235,12 +235,55 @@ test('balance guard; startup cancellation finishes allocation then releases', as
     ['new', 'stop']
   )
 })
-test('storage, CLI sandbox, and interrupted downloads survive restart safely', async (t) => {
+test('CLI uses the installed profile and keeps only temporary files under the app root', (t) => {
   const { store, studio } = app(t)
+  assert.equal(studio.cli.bin, 'colab')
+  assert.equal(existsSync(join(store.root, 'cli')), false)
   const env = studio.cli.env()
-  for (const name of ['HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'APPDATA', 'XDG_CONFIG_HOME'])
-    assert(env[name]!.startsWith(store.root))
+  for (const name of [
+    'HOME',
+    'USERPROFILE',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'XDG_CONFIG_HOME',
+    'XDG_CACHE_HOME'
+  ])
+    assert.equal(env[name], process.env[name], name)
+  for (const name of ['TMPDIR', 'TMP', 'TEMP']) assert.equal(env[name], store.temp)
+  assert(env.PATH?.startsWith(process.env.PATH || ''))
+  studio.state.settings.cli = join(store.root, 'tools', 'colab')
+  assert.equal(studio.cli.env().PATH?.split(delimiter)[0], join(store.root, 'tools'))
   assert(!env.CIVITAI_API_KEY)
+})
+
+test('an expired CLI login never opens a browser or asks the app for a code', async (t) => {
+  const { store } = app(t)
+  let prompts = 0
+  const cli = new Cli(
+    store,
+    () => store.settings(),
+    resolve('cloud'),
+    () => {
+      prompts++
+    },
+    () => {
+      prompts++
+    }
+  )
+  const request = [
+    "console.error('https://accounts.google.com/test?token=dummy')",
+    "process.stdout.write('Enter the authorization code: ')",
+    'setTimeout(() => process.exit(1), 1500)'
+  ].join(';')
+  await assert.rejects(
+    cli.run(['-e', request], { timeout: 3000 }, process.execPath),
+    (error: Error) => error.message.includes('colab usage') && !error.message.includes('dummy')
+  )
+  assert.equal(prompts, 0)
+})
+
+test('storage and interrupted downloads survive restart safely', (t) => {
+  const { store } = app(t)
   store.write('downloads.json', [
     { ...sample, status: 'running' },
     { ...sample, status: 'queued' }

@@ -129,7 +129,7 @@ export type State = {
   queueState: string
   queuePaused: boolean
   keyMode: 'none' | 'memory' | 'stored'
-  auth?: { kind: 'login' | 'drive'; canOpen: boolean }
+  auth?: { canOpen: boolean }
   closing: boolean
   home: string
   modelCount: number
@@ -146,12 +146,12 @@ export type Action =
         | 'openFolder'
         | 'authOpen'
         | 'authCancel'
+        | 'authReply'
         | 'retryStop'
         | 'resume'
         | 'pause'
         | 'clearCompleted'
     }
-  | { type: 'authReply'; value: string }
   | { type: 'settings'; settings: Settings; key?: string }
   | { type: 'enqueue'; selection: Selection }
   | { type: 'cancel' | 'retry' | 'remove'; id: string }
