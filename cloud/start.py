@@ -1,15 +1,134 @@
-def start_on_colab(gpu, project, version):
-    """Run on the new VM after the CLI has mounted Drive."""
+def install_packages(*args, cwd=None):
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "--no-input",
+            "--disable-pip-version-check",
+            *args,
+        ],
+        cwd=cwd,
+        check=True,
+    )
+
+
+def node_requirements(node):
+    """Prefer the node author's pip file. Registry packages may only declare PEP 621 dependencies."""
+    requirements = node / "requirements.txt"
+    manifest = node / "pyproject.toml"
+    if requirements.is_file() and not requirements.is_symlink():
+        return ["-r", str(requirements)]
+    if manifest.is_file() and not manifest.is_symlink():
+        import tomllib
+
+        from packaging.requirements import Requirement
+
+        with manifest.open("rb") as f:
+            deps = tomllib.load(f).get("project", {}).get("dependencies", [])
+        if not isinstance(deps, list):
+            raise ValueError("无效的 Python 依赖列表")
+        return [str(Requirement(dep)) for dep in deps]
+    return []
+
+
+def restore_node_deps(nodes):
+    import subprocess
+    import tempfile
+    from importlib import metadata
+    from pathlib import Path
+
+    # Keep the active CUDA build even if an extension requests a different torch.
+    pinned = []
+    for name in ("torch", "torchvision", "torchaudio", "comfyui-manager"):
+        try:
+            pinned.append(f"{name}=={metadata.version(name)}")
+        except metadata.PackageNotFoundError:
+            pass
+    failed = []
+    with tempfile.TemporaryDirectory() as tmp:
+        constraints = Path(tmp) / "constraints.txt"
+        constraints.write_text("\n".join(pinned), encoding="utf-8")
+        for node in sorted(nodes.iterdir()):
+            if (
+                node.name.startswith(".")
+                or node.name.endswith(".disabled")
+                or node.name == "__pycache__"
+                or node.is_symlink()
+                or not node.is_dir()
+            ):
+                continue
+            try:
+                deps = node_requirements(node)
+                if not deps:
+                    continue
+                print("正在恢复扩展依赖", node.name, flush=True)
+                install_packages("-c", str(constraints), *deps, cwd=node)
+            except (
+                OSError,
+                ImportError,
+                ValueError,
+                TypeError,
+                AttributeError,
+                subprocess.CalledProcessError,
+            ) as e:
+                failed.append(node.name)
+                print(
+                    f"扩展 {node.name} 依赖恢复失败（{type(e).__name__}），继续启动。", flush=True
+                )
+    if failed:
+        warn_nodes(failed, "依赖恢复失败")
+
+
+def warn_nodes(failed, reason):
+    names = "、".join(failed[:3]) + (" 等" if len(failed) > 3 else "")
+    print(f"STUDIO_NODE_WARNING {len(failed)} 个扩展{reason}（{names}）。", flush=True)
+
+
+def check_node_imports(log_path):
+    """A healthy server can still have failed imports. Only forward the affected names."""
+    from pathlib import Path
+
+    failed = []
+    with log_path.open(errors="replace") as log:
+        for line in log:
+            if "seconds (IMPORT FAILED): " in line:
+                name = Path(line.split("seconds (IMPORT FAILED): ", 1)[1].strip()).name
+                print("扩展导入失败", name, flush=True)
+                failed.append(name)
+    if failed:
+        warn_nodes(failed, "导入失败")
+
+
+def start_on_colab(
+    gpu,
+    project,
+    version,
+    restart=False,
+    custom_nodes=False,
+    manager=True,
+    restore_deps=True,
+    disable_partner_nodes=True,
+    base_dir="/content",
+):
+    """Start or restart ComfyUI on an already mounted VM."""
     import shutil
+    import socket
     import subprocess
     import sys
     import uuid
-    from datetime import datetime, timezone
     from pathlib import Path
+    from time import gmtime, strftime
 
     import torch
 
-    base = Path("/content")
+    base = Path(base_dir)
     drive = base / "drive" / "MyDrive"
     if not drive.is_dir():
         raise RuntimeError("Drive 挂载失败，请检查授权后重试。")
@@ -40,11 +159,17 @@ def start_on_colab(gpu, project, version):
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 
-    session = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    session = globals().get("studio_session") if restart else None
+    if not session:
+        session = strftime("%Y%m%d-%H%M%S", gmtime()) + "-" + uuid.uuid4().hex[:6]
     inbox = project_dir("input")
     results = project_dir("output", session)
     work = project_dir("user")
     models = project_dir("models")
+    if custom_nodes:
+        if (home / "custom_nodes").is_symlink():
+            raise ValueError("自定义节点目录不能是符号链接。")
+        nodes = project_dir("custom_nodes")
     for kind in (
         "checkpoints",
         "diffusion_models",
@@ -79,22 +204,20 @@ def start_on_colab(gpu, project, version):
     requirements = root / "requirements.txt"
     if not requirements.is_file():
         raise RuntimeError("源码目录不完整。请换新运行时后重试。")
+    manager_requirements = root / "manager_requirements.txt"
+    if custom_nodes and manager and not manager_requirements.is_file():
+        raise RuntimeError("当前 ComfyUI 版本不支持内置 Manager，请关闭 Manager 或更换版本。")
+    if restart:
+        globals()["stop_server"](globals().get("server"))
+        # A lost kernel handle must never cause us to kill or adopt a different server.
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            if probe.connect_ex(("127.0.0.1", 8188)) == 0:
+                raise RuntimeError("云端 8188 端口仍被占用，请检查原服务后重试。")
     stamp = root / ".colab-deps-installed"
     if not stamp.exists():
         print("在 Colab 虚拟机安装 ComfyUI 依赖，沿用预装的 GPU 版 PyTorch。", flush=True)
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "-q",
-                "--disable-pip-version-check",
-                "-r",
-                str(requirements),
-            ],
-            check=True,
-        )
+        install_packages("-r", str(requirements))
         stamp.touch()
 
     args = [
@@ -105,8 +228,6 @@ def start_on_colab(gpu, project, version):
         "127.0.0.1",
         "--port",
         "8188",
-        "--disable-all-custom-nodes",
-        "--disable-partner-nodes",
         "--disable-auto-launch",
         "--input-directory",
         str(inbox),
@@ -115,8 +236,22 @@ def start_on_colab(gpu, project, version):
         "--user-directory",
         str(work),
         "--database-url",
-        "sqlite:////content/comfy-session.db",
+        "sqlite:///" + str(base / "comfy-session.db"),
     ]
+    if disable_partner_nodes:
+        args.append("--disable-partner-nodes")
+    if custom_nodes:
+        print("自定义节点目录", nodes, flush=True)
+        # Manager installs into the first custom_nodes path. Keep temp cleanup off Drive.
+        args.extend(["--base-directory", str(home), "--temp-directory", str(root)])
+        if manager:
+            print("正在准备 ComfyUI Manager。", flush=True)
+            install_packages("-r", str(manager_requirements))
+            args.append("--enable-manager")
+        if restore_deps:
+            restore_node_deps(nodes)
+    else:
+        args.append("--disable-all-custom-nodes")
     if cpu:
         args.append("--cpu")
     args.extend(["--models-directory", str(models)])
@@ -124,20 +259,24 @@ def start_on_colab(gpu, project, version):
     log_path = base / "comfy-colab.log"
     with log_path.open("w") as log:
         server = subprocess.Popen(args, cwd=root, stdout=log, stderr=subprocess.STDOUT)
-    return server, log_path
+    return server, log_path, session
 
 
-def wait_on_colab(server, log_path):
-    """Check the backend inside the VM before opening the Mac SSH tunnel."""
+def wait_on_colab(server, log_path, custom_nodes=False):
+    """Check the backend inside the VM before opening the SSH tunnel."""
     import time
 
     import requests
 
-    for _ in range(120):
+    for _ in range(360 if custom_nodes else 120):
         if server.poll() is not None:
-            raise RuntimeError("启动失败，日志末尾如下\n" + log_path.read_text(errors="replace")[-2200:])
+            raise RuntimeError(
+                "启动失败，日志末尾如下\n" + log_path.read_text(errors="replace")[-2200:]
+            )
         try:
             if requests.get("http://127.0.0.1:8188/system_stats", timeout=3).ok:
+                if custom_nodes:
+                    check_node_imports(log_path)
                 print("ComfyUI 已就绪。", flush=True)
                 return
         except requests.RequestException:
@@ -146,6 +285,6 @@ def wait_on_colab(server, log_path):
     raise RuntimeError("启动超时，请检查日志。\n" + log_path.read_text(errors="replace")[-2200:])
 
 
-server, log_path = start_on_colab(**globals()["studio_options"])
-wait_on_colab(server, log_path)
+server, log_path, studio_session = start_on_colab(**globals()["studio_options"])
+wait_on_colab(server, log_path, globals()["studio_options"].get("custom_nodes", False))
 print("STUDIO_READY", flush=True)

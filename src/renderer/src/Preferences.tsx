@@ -77,6 +77,47 @@ export function Preferences({ state: s, run }: Props) {
           />
         </Row>
       </section>
+      <h4>ComfyUI 节点 · 启动或重启后生效</h4>
+      <section className="panel">
+        <Row
+          label="启用自定义节点"
+          hint="扩展保存在云盘项目的 custom_nodes 目录。第三方代码可以访问整个已挂载的 Drive，请只安装可信扩展。"
+        >
+          <Switch
+            label="启用自定义节点"
+            value={form.customNodes}
+            onChange={(v) => change('customNodes', v)}
+          />
+        </Row>
+        {form.customNodes && (
+          <>
+            <Row label="启用 ComfyUI Manager" hint="在画布中查找、安装和管理扩展。">
+              <Switch
+                label="启用 ComfyUI Manager"
+                value={form.manager}
+                onChange={(v) => change('manager', v)}
+              />
+            </Row>
+            <Row
+              label="自动恢复扩展依赖"
+              hint="按扩展的 requirements.txt 或 pyproject.toml 安装 Python 依赖，可能延长启动时间。"
+            >
+              <Switch
+                label="自动恢复扩展依赖"
+                value={form.restoreDeps}
+                onChange={(v) => change('restoreDeps', v)}
+              />
+            </Row>
+          </>
+        )}
+        <Row label="禁用付费 API 节点" hint="关闭此开关后，使用合作方节点可能产生额外费用。">
+          <Switch
+            label="禁用付费 API 节点"
+            value={form.disablePartnerNodes}
+            onChange={(v) => change('disablePartnerNodes', v)}
+          />
+        </Row>
+      </section>
       <h4>模型下载</h4>
       <section className="panel">
         <Row
@@ -143,7 +184,9 @@ export function Preferences({ state: s, run }: Props) {
         <Row label="Google Drive 项目目录" hint="在“我的云端硬盘”下创建。更改不会搬移已有文件。">
           {field('driveFolder')}
         </Row>
-        <Row label="ComfyUI 版本">{field('version')}</Row>
+        <Row label="ComfyUI 版本" hint="更改版本仅在新建实例时生效。">
+          {field('version')}
+        </Row>
         <Row label="本地端口" hint="端口占用时自动分配空闲端口。">
           {field('port')}
         </Row>

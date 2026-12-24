@@ -39,6 +39,10 @@ export const configSchema = z.object({
   port: z.number().int().min(1024).max(65535),
   driveFolder: z.string().refine(part),
   version: z.string().regex(/^v\d+\.\d+\.\d+$/),
+  customNodes: z.boolean(),
+  manager: z.boolean(),
+  restoreDeps: z.boolean(),
+  disablePartnerNodes: z.boolean(),
   reuse: z.boolean(),
   proxy: z.string().refine((v) => {
     if (!v) return true

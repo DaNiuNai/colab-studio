@@ -117,6 +117,7 @@ function app(t: import('node:test').TestContext) {
   })
   const calls: string[][] = []
   const tasks: string[] = []
+  const launches: Record<string, unknown>[] = []
   studio.cli.run = async (args, opts) => {
     calls.push(args)
     if (args[0] === 'usage') return usage
@@ -126,7 +127,13 @@ function app(t: import('node:test').TestContext) {
         JSON.parse(text.split('\n')[1].slice('studio_options=json.loads('.length, -1))
       )
       if (text.includes('STUDIO_INDEXED')) return 'STUDIO_INDEXED'
-      if (text.includes('STUDIO_READY')) return 'STUDIO_READY'
+      if (text.includes('STUDIO_READY')) {
+        assert(text.includes('def stop_server('))
+        assert(!text.includes('flush_and_unmount'))
+        launches.push(data)
+        opts.onLine?.('STUDIO_STARTING')
+        return 'STUDIO_READY'
+      }
       if (text.includes('STUDIO_RESULT')) {
         tasks.push(data.name)
         await delay(30)
@@ -150,8 +157,118 @@ function app(t: import('node:test').TestContext) {
   studio.poll = async () => {}
   const action = (a: Action) => studio.action(a)
   const enqueue = (name: string) => action({ type: 'enqueue', selection: { ...sample, name } })
-  return { studio, store, calls, tasks, action, enqueue }
+  return { studio, store, calls, tasks, launches, action, enqueue }
 }
+test('restart applies node preferences to the same mounted VM and keeps its version', async (t) => {
+  const { studio, store, action, calls, launches } = app(t)
+  await assert.rejects(action({ type: 'restart' }))
+  await action({ type: 'start', gpu: 'L4', autoOpen: false })
+  await until(() => studio.state.phase === 'ready')
+  const canvas = studio.state.canvas!
+  assert.deepEqual(launches[0], {
+    gpu: 'L4',
+    project: 'Comfy-Colab',
+    version: canvas.version,
+    restart: false,
+    custom_nodes: false,
+    manager: false,
+    restore_deps: false,
+    disable_partner_nodes: true
+  })
+  await action({
+    type: 'settings',
+    settings: { ...studio.state.settings, version: 'v1.2.3', customNodes: true }
+  })
+  assert.equal(store.settings().customNodes, true)
+  const run = studio.cli.run.bind(studio.cli)
+  studio.cli.run = async (args, opts) => {
+    if (opts?.input?.includes('STUDIO_READY')) {
+      opts.onLine?.('STUDIO_NODE_WARNING 缺少依赖 · demo')
+      await delay(25)
+    }
+    return run(args, opts)
+  }
+  await action({ type: 'restart' })
+  assert.equal(studio.state.phase, 'restarting')
+  assert.equal(studio.state.port, undefined)
+  await assert.rejects(action({ type: 'restart' }))
+  await until(() => studio.state.phase === 'ready')
+  assert.deepEqual(launches[1], {
+    ...launches[0],
+    restart: true,
+    custom_nodes: true,
+    manager: true,
+    restore_deps: true
+  })
+  assert.equal(studio.state.nodeWarning, '缺少依赖 · demo')
+  assert(studio.state.logs.some((l) => l.level === 'warning' && l.text.includes('demo')))
+  assert.equal(studio.state.canvas, canvas)
+  assert.deepEqual(store.read('sessions.json', null), { canvas })
+  studio.cli.run = run
+  await action({
+    type: 'settings',
+    settings: {
+      ...studio.state.settings,
+      manager: false,
+      restoreDeps: false,
+      disablePartnerNodes: false
+    }
+  })
+  await action({ type: 'restart' })
+  await until(() => studio.state.phase === 'ready')
+  assert.equal(studio.state.nodeWarning, undefined)
+  assert.deepEqual(launches[2], {
+    ...launches[1],
+    manager: false,
+    restore_deps: false,
+    disable_partner_nodes: false
+  })
+  for (const command of ['new', 'drivemount'])
+    assert.equal(calls.filter(([c]) => c === command).length, 1)
+  assert(!calls.some(([c]) => c === 'stop'))
+  assert(calls.filter(([c]) => c === 'exec').every((args) => args[2] === canvas.name))
+  await action({ type: 'stop' })
+})
+test('failed restart retains the VM for retry, and active downloads block restart', async (t) => {
+  const { studio, store, action, calls, enqueue } = app(t)
+  await action({ type: 'start', gpu: 'CPU', autoOpen: false })
+  await until(() => studio.state.phase === 'ready')
+  const canvas = studio.state.canvas!
+  await enqueue('hold.pt')
+  await assert.rejects(action({ type: 'restart' }))
+  await until(() => !studio.state.queueState)
+  const run = studio.cli.run.bind(studio.cli)
+  studio.cli.run = async () => {
+    throw Error('restart failed')
+  }
+  await action({ type: 'restart' })
+  await until(() => studio.state.phase === 'recovery')
+  assert.equal(studio.state.error, 'restart failed')
+  assert.deepEqual(store.read('sessions.json', null), { canvas })
+  assert.equal(studio.state.port, undefined)
+  studio.cli.run = run
+  await action({ type: 'restart' })
+  await until(() => studio.state.phase === 'ready')
+  assert.equal(studio.state.error, undefined)
+  assert.equal(studio.state.canvas, canvas)
+  assert.equal(calls.filter(([c]) => c === 'new').length, 1)
+  assert(!calls.some(([c]) => c === 'stop'))
+  await action({ type: 'stop' })
+})
+test('explicit stop during restart releases the original instance once', async (t) => {
+  const { studio, action, calls } = app(t)
+  await action({ type: 'start', gpu: 'T4', autoOpen: false })
+  await until(() => studio.state.phase === 'ready')
+  const run = studio.cli.run.bind(studio.cli)
+  studio.cli.run = async (args, opts) => {
+    if (opts?.input?.includes('STUDIO_READY')) await delay(1000, undefined, { signal: opts.signal })
+    return run(args, opts)
+  }
+  await action({ type: 'restart' })
+  await action({ type: 'stop' })
+  assert.equal(studio.state.phase, 'idle')
+  assert.equal(calls.filter(([c]) => c === 'stop').length, 1)
+})
 test('CPU queue is serial and uses one mount; ticket and session are cleaned', async (t) => {
   const { studio, calls, tasks, store, enqueue } = app(t)
   await enqueue('a.pt')

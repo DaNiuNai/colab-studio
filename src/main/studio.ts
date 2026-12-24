@@ -21,7 +21,8 @@ const sessionSchema = z.object({
   gpu: z.enum(hardware),
   since: z.number(),
   folder: z.string().refine(part),
-  mounted: z.boolean()
+  mounted: z.boolean(),
+  version: configSchema.shape.version.optional()
 })
 const sessions = z.object({
   canvas: sessionSchema.extend({ name: z.string().regex(/^comfy-[0-9a-f]{16}$/) }).optional(),
@@ -228,6 +229,7 @@ export class Studio {
       gpu,
       since: Date.now(),
       folder: this.state.settings.driveFolder,
+      version: role === 'canvas' ? this.state.settings.version : undefined,
       mounted: false
     }
     this.state[role] = session
@@ -255,7 +257,7 @@ export class Studio {
     const { name, mounted } = session
     if (role === 'canvas') {
       this.tunnel.close()
-      this.update({ phase: 'stopping', port: undefined, stats: undefined })
+      this.update({ phase: 'stopping', port: undefined, stats: undefined, nodeWarning: undefined })
     }
     this.log('实例', '正在释放 ' + name)
     if (mounted) {
@@ -277,10 +279,15 @@ export class Studio {
     this.log('实例', '已释放 ' + name, 'success')
     if (!this.state.closing) void this.refresh()
   }
-  private async connect(session: Session, signal: AbortSignal, autoOpen: boolean): Promise<void> {
-    this.update({ phase: 'connecting' })
+  private async connect(
+    session: Session,
+    signal: AbortSignal,
+    autoOpen: boolean,
+    preferred = this.state.settings.port
+  ): Promise<void> {
+    if (this.state.phase !== 'restarting') this.update({ phase: 'connecting' })
     await this.cli.run(['status', '-s', session.name], { signal, timeout: 45000 })
-    const port = await this.tunnel.connect(session.name, this.state.settings.port, signal)
+    const port = await this.tunnel.connect(session.name, preferred, signal)
     signal.throwIfAborted()
     this.update({ phase: 'ready', port, error: undefined })
     this.log('实例', 'ComfyUI 已就绪，本地端口 ' + port, 'success')
@@ -292,51 +299,83 @@ export class Studio {
     if (this.state.phase !== 'ready' || !this.state.port) throw Error('画布尚未就绪。')
     this.hooks.open(`http://127.0.0.1:${this.state.port}/`)
   }
-  private start(gpu: Session['gpu'], autoOpen: boolean, reconnect = false): void {
+  private start(
+    gpu: Session['gpu'],
+    autoOpen: boolean,
+    mode: 'start' | 'reconnect' | 'restart' = 'start'
+  ): void {
+    const restart = mode === 'restart'
+    const existing = this.state.canvas
     if (
       this.launch ||
       this.stopping ||
       this.state.closing ||
-      this.state.refreshing ||
+      (!restart && this.state.refreshing) ||
       this.consumer
     )
       throw Error('请等待当前操作结束。')
-    if (reconnect ? !this.state.canvas || this.state.phase !== 'recovery' : !!this.state.canvas)
-      throw Error('请先核对已有实例。')
+    if (mode === 'start' ? existing : !existing) throw Error('请先核对已有实例。')
+    if (mode === 'reconnect' && this.state.phase !== 'recovery') throw Error('无需重新连接。')
+    if (restart && (!existing?.mounted || !['ready', 'recovery'].includes(this.state.phase)))
+      throw Error('请先确认画布实例已挂载云盘。')
+    const { customNodes, manager, restoreDeps, disablePartnerNodes } = this.state.settings
+    const preferred = restart ? this.state.port : undefined
     const ctrl = (this.controller = new AbortController())
     const signal = ctrl.signal
-    this.disk = undefined
-    this.update({ phase: 'checking', error: undefined })
+    if (mode !== 'reconnect') {
+      this.disk = undefined
+      this.state.nodeWarning = undefined
+    }
+    if (restart) {
+      this.update({ phase: 'restarting', port: undefined, stats: undefined, error: undefined })
+      this.tunnel.close()
+      this.log('ComfyUI', '正在原实例重启 ComfyUI，保留云盘挂载。')
+    } else this.update({ phase: 'checking', error: undefined })
     this.launch = (async () => {
       try {
-        if (reconnect) {
-          await this.connect(this.state.canvas!, signal, autoOpen)
+        if (mode === 'reconnect') {
+          await this.connect(existing!, signal, autoOpen)
           return
         }
-        const current = await this.allocate('canvas', gpu, signal)
+        const current = existing ?? (await this.allocate('canvas', gpu, signal))
         signal.throwIfAborted()
-        this.update({ phase: 'installing' })
+        if (!restart) this.update({ phase: 'installing' })
         this.log('ComfyUI', '正在准备运行环境。')
         const output = await this.cli.exec(
           current.name,
           'start',
-          { gpu, project: current.folder, version: this.state.settings.version },
+          {
+            gpu: current.gpu,
+            project: current.folder,
+            version: current.version ?? this.state.settings.version,
+            restart,
+            custom_nodes: customNodes,
+            manager: customNodes && manager,
+            restore_deps: customNodes && restoreDeps,
+            disable_partner_nodes: disablePartnerNodes
+          },
           {
             signal,
             onLine: (line) => {
               if (line.startsWith('STUDIO_DISK ')) {
                 const [, total, free] = line.split(' ')
                 this.disk = { disk: +total, diskFree: +free }
-              } else if (line.includes('STUDIO_STARTING')) this.update({ phase: 'starting' })
-              else if (!line.startsWith('STUDIO_')) this.log('ComfyUI', line)
+              } else if (line.startsWith('STUDIO_NODE_WARNING ')) {
+                const warning = scrub(line.slice('STUDIO_NODE_WARNING '.length))
+                this.update({ nodeWarning: warning })
+                this.log('ComfyUI', warning, 'warning')
+              } else if (line.includes('STUDIO_STARTING')) {
+                if (!restart) this.update({ phase: 'starting' })
+              } else if (!line.startsWith('STUDIO_')) this.log('ComfyUI', line)
             }
           }
         )
         if (!output.includes('STUDIO_READY')) throw Error('未确认云端服务启动成功。')
-        await this.connect(current, signal, autoOpen)
+        await this.connect(current, signal, autoOpen, preferred)
       } catch (e) {
         if (!signal.aborted) this.error(e)
-        if (!reconnect || signal.aborted) {
+        // Only a new allocation or an explicit stop/quit may release a VM.
+        if (mode === 'start' || signal.aborted) {
           try {
             await this.release('canvas')
           } catch (stopError) {
@@ -562,7 +601,9 @@ export class Studio {
       case 'start':
         return this.start(z.enum(hardware).parse(a.gpu), !!a.autoOpen)
       case 'reconnect':
-        return this.start(this.state.canvas?.gpu || 'CPU', true, true)
+        return this.start(this.state.canvas?.gpu || 'CPU', true, 'reconnect')
+      case 'restart':
+        return this.start(this.state.canvas?.gpu || 'CPU', false, 'restart')
       case 'stop':
         return this.stop()
       case 'open':

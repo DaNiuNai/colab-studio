@@ -20,6 +20,10 @@ export const defaults = {
   port: 8188,
   driveFolder: 'Comfy-Colab',
   version: 'v0.49.0',
+  customNodes: false,
+  manager: true,
+  restoreDeps: true,
+  disablePartnerNodes: true,
   reuse: true,
   proxy: 'http://127.0.0.1:10808',
   defaultFolder: 'checkpoints'
@@ -32,12 +36,20 @@ export type Phase =
   | 'mounting'
   | 'installing'
   | 'starting'
+  | 'restarting'
   | 'connecting'
   | 'ready'
   | 'stopping'
   | 'recovery'
 export type Usage = { balance: number; rate: number; active: number; time: number }
-export type Session = { name: string; gpu: GPU; since: number; folder: string; mounted: boolean }
+export type Session = {
+  name: string
+  gpu: GPU
+  since: number
+  folder: string
+  mounted: boolean
+  version?: string
+}
 export type Resources = {
   gpu: string
   free: number
@@ -124,6 +136,7 @@ export type State = {
   port?: number
   stats?: Resources
   error?: string
+  nodeWarning?: string
   queue: Task[]
   logs: Log[]
   queueState: string
@@ -142,6 +155,7 @@ export type Action =
         | 'open'
         | 'refresh'
         | 'reconnect'
+        | 'restart'
         | 'clearLogs'
         | 'openFolder'
         | 'authOpen'

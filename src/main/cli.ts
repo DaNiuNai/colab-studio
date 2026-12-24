@@ -193,12 +193,15 @@ export class Cli {
     options: object,
     opts: RunOptions = {}
   ): Promise<string> {
-    const py = readFileSync(join(this.cloud, script + '.py'), 'utf8')
+    const read = (name: string): string => readFileSync(join(this.cloud, name + '.py'), 'utf8')
+    // Colab executes stdin in the session kernel, without a local cloud package.
+    const prelude = script === 'start' || script === 'stop' ? read('server') + '\n' : ''
     const input =
       'import json\nstudio_options=json.loads(' +
       JSON.stringify(JSON.stringify(options)) +
       ')\n' +
-      py
+      prelude +
+      read(script)
     const timeout = script === 'download' ? 1800 : script === 'start' ? 1200 : 180
     return this.run(['exec', '-s', name, '--timeout', String(timeout)], {
       input,

@@ -14,6 +14,7 @@ import {
   LoaderCircle,
   Play,
   RefreshCw,
+  RotateCw,
   Server,
   Square,
   Zap
@@ -115,11 +116,12 @@ export function Dashboard({
 }: { gotoDownloads: () => void; add: () => void; gotoLogs: () => void } & Props) {
   const [gpu, pick] = useState(s.settings.gpu),
     [auto, toggle] = useState(s.settings.autoOpen)
-  const [confirm, setConfirm] = useState<'start' | 'stop'>(),
+  const [confirm, setConfirm] = useState<'start' | 'stop' | 'restart'>(),
     [copied, setCopied] = useState(false)
   const selected = s.canvas?.gpu || gpu
   const idle = s.phase === 'idle',
     ready = s.phase === 'ready',
+    restarting = s.phase === 'restarting',
     recover = s.phase === 'recovery',
     stopping = s.phase === 'stopping'
   const active = stages.findIndex((x) => x[0] === s.phase)
@@ -132,6 +134,14 @@ export function Dashboard({
     <>
       <Summary state={s} />
       <ErrorLine text={s.error || s.accountError} />
+      {s.nodeWarning && (
+        <div className="note" role="status">
+          <span>{s.nodeWarning}</span>
+          <button className="link ml-auto" onClick={gotoLogs}>
+            查看日志 <ChevronRight />
+          </button>
+        </div>
+      )}
       {s.cpu && !s.queueState && (
         <div className="row panel alert">
           <span>有未确认释放的下载实例，请检查计费。</span>
@@ -152,7 +162,9 @@ export function Dashboard({
                 ? '连接中断'
                 : stopping
                   ? '停止中'
-                  : '启动中'}
+                  : restarting
+                    ? '重启中'
+                    : '启动中'}
         </span>
       </div>
       {idle ? (
@@ -242,7 +254,13 @@ export function Dashboard({
             </div>
           )}
           {recover && (
-            <p className="desc">上次会话尚未确认释放，可能仍在计费。可以重连原实例或尝试停止。</p>
+            <p className="desc">原实例可能仍在计费。可尝试重连，或在调整节点设置后重启 ComfyUI。</p>
+          )}
+          {restarting && (
+            <div className="inlineInfo" role="status">
+              <LoaderCircle className="spin" />
+              正在原实例重启 ComfyUI，云盘保持挂载…
+            </div>
           )}
           {stopping ? (
             <div className="inlineInfo">
@@ -250,7 +268,7 @@ export function Dashboard({
               等待云盘同步与实例释放…
             </div>
           ) : (
-            <div className="flex gap-2 items-center">
+            <div className="flex flex-wrap gap-2 items-center">
               {ready && (
                 <button
                   className="link"
@@ -266,7 +284,23 @@ export function Dashboard({
                   {copied ? <Check /> : <Copy />}
                 </button>
               )}
-              <button className="btn danger ml-auto" onClick={() => setConfirm('stop')}>
+              {(ready || recover) && s.canvas?.mounted && (
+                <button
+                  className="btn ml-auto"
+                  disabled={!!s.queueState}
+                  title={s.queueState ? '请先等待下载任务结束' : '保留实例和云盘挂载'}
+                  onClick={() => setConfirm('restart')}
+                >
+                  <RotateCw />
+                  重启 ComfyUI
+                </button>
+              )}
+              <button
+                className={
+                  'btn danger' + ((ready || recover) && s.canvas?.mounted ? '' : ' ml-auto')
+                }
+                onClick={() => setConfirm('stop')}
+              >
                 <Square />
                 {active >= 0 ? '取消启动' : '停止实例'}
               </button>
@@ -315,7 +349,13 @@ export function Dashboard({
       )}
       {confirm && (
         <Modal
-          title={confirm === 'start' ? `启动 ${gpu} 实例` : '停止当前实例？'}
+          title={
+            confirm === 'start'
+              ? `启动 ${gpu} 实例`
+              : confirm === 'restart'
+                ? '重启 ComfyUI？'
+                : '停止当前实例？'
+          }
           hint={
             confirm === 'start'
               ? '从实例分配开始计费，安装和空闲时间也会消耗计算单元。'
@@ -325,24 +365,31 @@ export function Dashboard({
         >
           <div className="note">
             <HardDrive />
-            {confirm === 'start'
-              ? `Drive 授权覆盖整个云盘，项目文件保存在 ${s.settings.driveFolder}。新实例可能需要手动授权。`
-              : '关闭画布后将同步 Google Drive 并释放这个实例。'}
+            <div>
+              {confirm === 'start'
+                ? `Drive 授权覆盖整个云盘，项目文件保存在 ${s.settings.driveFolder}。新实例可能需要手动授权。`
+                : confirm === 'restart'
+                  ? '保留当前实例和云盘挂载，继续计费。重启将应用已保存的节点设置，就绪后请刷新画布。'
+                  : '关闭画布后将同步 Google Drive 并释放这个实例。'}
+              {confirm !== 'stop' && s.settings.customNodes && (
+                <p>将加载云盘中的自定义节点。请确认扩展可信，它们可访问整个 Drive。</p>
+              )}
+            </div>
           </div>
           <div className="actions">
             <button className="btn" onClick={() => setConfirm(undefined)}>
               取消
             </button>
             <button
-              className={'btn ' + (confirm === 'start' ? 'primary' : 'dangerFill')}
+              className={'btn ' + (confirm === 'stop' ? 'dangerFill' : 'primary')}
               onClick={() => {
                 void run(
-                  confirm === 'start' ? { type: 'start', gpu, autoOpen: auto } : { type: 'stop' }
+                  confirm === 'start' ? { type: 'start', gpu, autoOpen: auto } : { type: confirm }
                 )
                 setConfirm(undefined)
               }}
             >
-              {confirm === 'start' ? '确认启动' : '确认停止'}
+              {confirm === 'start' ? '确认启动' : confirm === 'restart' ? '确认重启' : '确认停止'}
             </button>
           </div>
         </Modal>

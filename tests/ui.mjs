@@ -31,6 +31,11 @@ mock(
   'exec',
   `
 const read=require('fs').readFileSync(0,"utf-8");
+if(read.includes('STUDIO_READY')){
+ const opt=JSON.parse(JSON.parse(read.split('\\n')[1].slice('studio_options=json.loads('.length,-1)))
+ require('fs').writeFileSync('restart.json',JSON.stringify(opt))
+ setTimeout(()=>{ console.error("mock restart failure"); process.exitCode=1 }, 500)
+}
 if(read.includes('STUDIO_INDEXED'))console.log('STUDIO_INDEXED')
 if(read.includes('STUDIO_RESULT')){
  const opt=JSON.parse(JSON.parse(read.split('\\n')[1].slice('studio_options=json.loads('.length,-1)))
@@ -43,6 +48,14 @@ writeFileSync(
   join(root, 'settings.json'),
   JSON.stringify({ cli: process.execPath, theme: 'light' })
 )
+const canvas = {
+  name: 'comfy-0123456789abcdef',
+  gpu: 'L4',
+  since: Date.now(),
+  folder: 'Comfy-Colab',
+  mounted: true
+}
+writeFileSync(join(root, 'sessions.json'), JSON.stringify({ canvas }))
 const env = { ...process.env, HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home }
 delete env.CIVITAI_API_KEY
 delete env.ELECTRON_RUN_AS_NODE
@@ -65,6 +78,29 @@ try {
     await page.waitForTimeout(260)
     await page.screenshot({ path: join(home, name + '.png'), scale: 'css' })
   }
+  await wait('重启 ComfyUI')
+  await click('设置')
+  const toggle = (name) => page.getByRole('switch', { name })
+  assert.equal(await toggle('启用自定义节点').isChecked(), false)
+  assert.equal(await toggle('启用 ComfyUI Manager').count(), 0)
+  await toggle('启用自定义节点').click()
+  for (const name of ['启用 ComfyUI Manager', '自动恢复扩展依赖', '禁用付费 API 节点'])
+    assert.equal(await toggle(name).isChecked(), true)
+  await shot('nodes')
+  await click('保存更改')
+  await wait('已保存')
+  await click('工作台')
+  await click('重启 ComfyUI')
+  await wait('重启 ComfyUI？')
+  await shot('restart')
+  await click('确认重启')
+  await wait('重启中')
+  await wait('连接中断')
+  assert.equal(JSON.parse(readFileSync(join(root, 'sessions.json'))).canvas.name, canvas.name)
+  const restart = JSON.parse(readFileSync(join(tmp, 'restart.json')))
+  assert(restart.restart && restart.manager && restart.custom_nodes && restart.restore_deps)
+  await click('停止实例')
+  await click('确认停止')
   await wait('启动 ComfyUI')
   assert.equal(await page.evaluate(async () => (await window.studio.state()).home), root)
   await wait('已连接')
@@ -101,7 +137,8 @@ try {
   assert.equal(await app.evaluate(() => globalThis.closeQuestion), '停止实例并退出？')
   await click('已完成授权')
   await wait('已保存')
-  await page.waitForFunction(async () => !(await window.studio.state()).cpu)
+  await wait('任务按添加顺序执行，完成后保存在 Google Drive。')
+  assert.equal(await page.evaluate(async () => (await window.studio.state()).cpu), undefined)
   assert.match(readFileSync(join(tmp, 'stopped'), 'utf8'), /^comfy-dl-/)
   await wait('测试.safetensors')
   await shot('completed')
@@ -122,8 +159,11 @@ try {
   assert.equal(existsSync(join(root, 'models.json')), true)
   assert.deepEqual(errors, [])
   console.log(
-    'Electron UI checks passed: navigation, preview, auth, queue, cleanup, theme, isolated storage.'
+    'Electron UI checks passed: node settings, restart recovery, navigation, preview, auth, queue, cleanup, theme, isolated storage.'
   )
 } finally {
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1 })
+  })
   await app.close()
 }
