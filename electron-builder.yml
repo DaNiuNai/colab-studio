@@ -1,0 +1,30 @@
+appId: studio.colab.desktop
+productName: Colab Studio
+directories:
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+extraResources:
+  - from: cloud
+    to: cloud
+    filter: ['*.py']
+  - from: resources/icon.png
+    to: icon.png
+win:
+  executableName: Colab Studio
+  target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+mac:
+  entitlementsInherit: build/entitlements.mac.plist
+  category: public.app-category.developer-tools
+  target: dmg
+  notarize: false
+linux:
+  target: [AppImage, tar.gz]
+  category: Utility
+npmRebuild: false
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/

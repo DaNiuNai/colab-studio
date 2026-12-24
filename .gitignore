@@ -1,2 +1,16 @@
 .runtime/
 __pycache__/
+node_modules
+dist
+out
+.DS_Store
+.eslintcache
+*.log*
+
+.smoke/
+release/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.colab/
