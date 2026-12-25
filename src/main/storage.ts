@@ -83,6 +83,7 @@ export const labelSchema = z
 const sessionSchema = z.object({
   name: z.string(),
   gpu: z.enum(hardware),
+  highMem: z.boolean().optional(),
   since: z.number(),
   folder: z.string().refine(part),
   mounted: z.boolean(),

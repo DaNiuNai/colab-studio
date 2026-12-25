@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react'
 import { apps, type AppId } from '../../shared/apps'
-import type { GPU, Settings, InstanceInfo } from '../../shared/types'
+import { hardwareLabel, type GPU, type Settings, type InstanceInfo } from '../../shared/types'
 import { ComfyPreferences } from './ComfyPreferences'
 
 interface AppView {
@@ -32,6 +32,7 @@ export const appViews: Record<AppId, AppView> = {
   }
 }
 
-export function instanceTitle({ label, id, appId, gpu }: InstanceInfo) {
-  return [label || apps[appId as AppId].name, gpu, '#' + id.slice(-6)].join(' · ')
+export function instanceTitle(info: InstanceInfo) {
+  const { label, id, appId } = info
+  return [label || apps[appId as AppId].name, hardwareLabel(info), '#' + id.slice(-6)].join(' · ')
 }

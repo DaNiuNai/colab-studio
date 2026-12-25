@@ -2,6 +2,14 @@ import { appDefaults } from './apps'
 
 export const hardware = ['CPU', 'T4', 'L4', 'A100', 'G4'] as const
 export type GPU = (typeof hardware)[number]
+type RuntimeHardware = { gpu: GPU; highMem?: boolean }
+export function supportsHighMem(gpu: GPU): boolean {
+  return gpu === 'CPU' || gpu === 'T4' || gpu === 'A100'
+}
+export function hardwareLabel({ gpu, highMem }: RuntimeHardware): string {
+  return highMem ? gpu + ' · 高内存' : gpu
+}
+
 export const folders = [
   'checkpoints',
   'diffusion_models',
@@ -39,9 +47,8 @@ export type Phase =
   | 'stopping'
   | 'recovery'
 export type Usage = { balance: number; rate: number; active: number; time: number }
-export type Session = {
+export type Session = RuntimeHardware & {
   name: string
-  gpu: GPU
   since: number
   folder: string
   mounted: boolean
@@ -144,10 +151,9 @@ export type Log = {
   level: Level
   text: string
 }
-export type InstanceInfo = {
+export type InstanceInfo = RuntimeHardware & {
   id: string
   appId: string
-  gpu: GPU
   label?: string
 }
 export type InstanceState = InstanceInfo & {
@@ -191,7 +197,7 @@ export function isDownloading(state: State, session?: Session): boolean {
   )
 }
 export type Action =
-  | { type: 'start'; appId: string; gpu: GPU; autoOpen: boolean; label?: string }
+  | (RuntimeHardware & { type: 'start'; appId: string; autoOpen: boolean; label?: string })
   | { type: 'stop' | 'forceStop' | 'open' | 'reconnect' | 'restart'; instance: string }
   | {
       type:

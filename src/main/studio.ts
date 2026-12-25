@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   hardware,
+  hardwareLabel,
+  supportsHighMem,
   downloadPath,
   downloadTargets,
   type Action,
@@ -91,11 +93,11 @@ export class Studio {
       hooks.open
     )
     for (const { appId, label, session } of owned) {
-      const { name: id, gpu } = session
+      const { name: id, gpu, highMem } = session
       this.runtimes[id] = new AppRuntime(
         this,
         definitions[appId],
-        { id, appId, gpu, label },
+        { id, appId, gpu, highMem, label },
         session
       )
     }
@@ -222,7 +224,6 @@ export class Studio {
   // The CLI has one interactive Drive prompt. Queue allocations, not running services.
   async allocate(
     runtime: AppRuntime,
-    gpu: Session['gpu'],
     signal: AbortSignal,
     settings = this.state.settings
   ): Promise<Session> {
@@ -245,7 +246,7 @@ export class Studio {
     signal.throwIfAborted()
     runtime.state.phase = 'checking'
     this.update()
-    this.allocating = this.createSession(runtime, gpu, signal, settings)
+    this.allocating = this.createSession(runtime, signal, settings)
     try {
       return await this.allocating
     } finally {
@@ -254,7 +255,6 @@ export class Studio {
   }
   private async createSession(
     runtime: AppRuntime,
-    gpu: Session['gpu'],
     signal: AbortSignal,
     settings: State['settings']
   ): Promise<Session> {
@@ -264,11 +264,12 @@ export class Studio {
     if (usage.balance <= 0) throw Error('计算单元余额不足，未申请实例。')
     signal.throwIfAborted()
     if (this.state.closing) throw Error('正在退出。')
-    const { id: name } = runtime.state
+    const { id: name, gpu, highMem } = runtime.state
     const version = runtime.app.preferences(settings).version
     const session: Session = {
       name,
       gpu,
+      highMem,
       since: Date.now(),
       folder: settings.driveFolder,
       ...(version !== undefined && { version }),
@@ -277,11 +278,12 @@ export class Studio {
     runtime.state.session = session
     runtime.state.phase = 'creating'
     this.persistSessions()
-    this.log('实例', `正在申请 ${gpu} · ${name}`, 'info', name)
+    this.log('实例', `正在申请 ${hardwareLabel(session)} · ${name}`, 'info', name)
+    const args = ['new', '-s', name]
+    if (gpu !== 'CPU') args.push('--gpu', gpu)
+    if (highMem) args.push('--high-mem')
     // Finish allocation before acting on cancellation, so a late assignment cannot be orphaned.
-    await this.cli.run(['new', '-s', name, ...(gpu === 'CPU' ? [] : ['--gpu', gpu])], {
-      timeout: 240000
-    })
+    await this.cli.run(args, { timeout: 240000 })
     signal.throwIfAborted()
     if (this.state.closing) throw Error('正在退出。')
     runtime.state.phase = 'mounting'
@@ -388,7 +390,7 @@ export class Studio {
       task.status = 'running'
       task.received = 0
       task.error = undefined
-      this.update({ queueState: '正在使用 ' + session.gpu + ' · ' + session.name })
+      this.update({ queueState: '正在使用 ' + hardwareLabel(session) + ' · ' + session.name })
       this.persistQueue()
       this.active = new DownloadTransfer(session.name, task, this.cli, this.models, () =>
         this.update()
@@ -468,10 +470,18 @@ export class Studio {
     }
     return true
   }
-  private start({ appId, gpu, autoOpen, label }: Extract<Action, { type: 'start' }>): void {
+  private start({
+    appId,
+    gpu,
+    highMem = false,
+    autoOpen,
+    label
+  }: Extract<Action, { type: 'start' }>): void {
     if (typeof appId !== 'string' || !Object.hasOwn(this.definitions, appId))
       throw Error('应用未注册。')
     const app = this.definitions[appId]
+    if (typeof highMem !== 'boolean') throw Error('高内存选项无效。')
+    if (highMem && !supportsHighMem(gpu)) throw Error('所选硬件不支持切换高内存。')
     const parsed = labelSchema.safeParse(label)
     if (!parsed.success) throw Error('实例名称最多 32 个字符，不能包含控制字符。')
     const id = app.sessionPrefix + '-' + randomBytes(8).toString('hex')
@@ -479,6 +489,7 @@ export class Studio {
       id,
       appId,
       gpu: z.enum(hardware).parse(gpu),
+      highMem,
       label: parsed.data || undefined
     })
     this.runtimes[id] = runtime

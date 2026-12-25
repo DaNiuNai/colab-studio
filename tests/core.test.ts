@@ -189,6 +189,61 @@ function app(
     action({ type: 'enqueue', instance, selection: { ...sample, name } })
   return { studio, store, calls, tasks, launches, action, enqueue }
 }
+test('high memory is requested per allocation and survives session recovery', async (t) => {
+  const { studio, store, calls, action } = app(t)
+  const start = { type: 'start', appId: 'comfyui', autoOpen: false } as const
+  await Promise.all([
+    action({ ...start, gpu: 'CPU', highMem: true }),
+    action({ ...start, gpu: 'T4', highMem: true }),
+    action({ ...start, gpu: 'T4' }),
+    action({ ...start, gpu: 'A100', highMem: true }),
+    action({ ...start, gpu: 'CPU', highMem: false })
+  ])
+  const rows = Object.values(studio.state.instances)
+  await until(() => rows.every((row) => row.phase === 'ready'))
+  assert.deepEqual(
+    calls.filter(([cmd]) => cmd === 'new'),
+    [
+      ['new', '-s', rows[0].id, '--high-mem'],
+      ['new', '-s', rows[1].id, '--gpu', 'T4', '--high-mem'],
+      ['new', '-s', rows[2].id, '--gpu', 'T4'],
+      ['new', '-s', rows[3].id, '--gpu', 'A100', '--high-mem'],
+      ['new', '-s', rows[4].id]
+    ]
+  )
+  assert.equal(calls.filter((args) => args.includes('--high-mem')).length, 3)
+  const snapshot = store.read('sessions.json', {})
+  assert(await studio.shutdown())
+
+  const restored = app(t, applications, (s) => s.write('sessions.json', snapshot))
+  const recovered = Object.values(restored.studio.state.instances)
+  assert.deepEqual(
+    recovered.map((row) => row.highMem),
+    [true, true, false, true, false]
+  )
+  const [cpu] = recovered
+  await restored.action({ type: 'reconnect', instance: cpu.id })
+  await until(() => cpu.phase === 'ready')
+  await restored.action({ type: 'restart', instance: cpu.id })
+  await until(() => cpu.phase === 'ready')
+  assert.equal(cpu.session?.highMem, true)
+  assert(!restored.calls.some(([cmd]) => cmd === 'new'))
+  assert(await restored.studio.shutdown())
+})
+
+test('unsupported or invalid high memory requests fail before allocating', async (t) => {
+  const { studio, action, calls } = app(t)
+  const start = { type: 'start', appId: 'comfyui', autoOpen: false } as const
+  for (const gpu of ['L4', 'G4'] as const)
+    await assert.rejects(action({ ...start, gpu, highMem: true }), /高内存/)
+  await assert.rejects(
+    action({ ...start, gpu: 'T4', highMem: 'false' } as unknown as Action),
+    /高内存/
+  )
+  assert.equal(calls.length, 0)
+  assert.deepEqual(studio.state.instances, {})
+})
+
 test('restart applies node preferences to the same mounted VM and keeps its version', async (t) => {
   const { studio, store, action, calls, launches } = app(t)
   await assert.rejects(action({ type: 'restart', instance: 'missing' }))

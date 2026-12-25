@@ -22,7 +22,13 @@ import {
   Zap
 } from 'lucide-react'
 import { apps, type AppId } from '../../shared/apps'
-import { isDownloading, type InstanceState, type Phase, type State } from '../../shared/types'
+import {
+  hardwareLabel,
+  isDownloading,
+  type InstanceState,
+  type Phase,
+  type State
+} from '../../shared/types'
 import { appViews, instanceTitle } from './apps'
 import { ChipArt, Device } from './components/Artwork'
 import { Clock, ErrorLine, Modal, TaskRow, formatBytes, type Props } from './components/ui'
@@ -175,7 +181,7 @@ function InstanceCard({
             </span>
             <small className="instanceMeta">
               {label && name + ' · '}
-              {gpu} · <span>#{id.slice(-6)}</span>
+              {hardwareLabel(current)} · <span>#{id.slice(-6)}</span>
             </small>
           </span>
         </button>

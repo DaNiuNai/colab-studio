@@ -88,11 +88,13 @@ export function Row({
 export function Switch({
   value,
   onChange,
-  label
+  label,
+  disabled = false
 }: {
   value: boolean
   onChange: (v: boolean) => void
   label: string
+  disabled?: boolean
 }) {
   return (
     <button
@@ -101,6 +103,7 @@ export function Switch({
       role="switch"
       aria-label={label}
       aria-checked={value}
+      disabled={disabled}
       onClick={() => onChange(!value)}
     >
       <span />

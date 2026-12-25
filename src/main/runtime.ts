@@ -104,7 +104,7 @@ export class AppRuntime {
   }
   start(autoOpen: boolean, mode: 'start' | 'reconnect' | 'restart' = 'start'): void {
     const restart = mode === 'restart'
-    const { gpu, session: existing } = this.state
+    const { session: existing } = this.state
     if (this.launch || this.stopping || this.studio.state.closing)
       throw Error('请等待当前操作结束。')
     if (mode === 'start' ? existing : !existing) throw Error('请先核对已有实例。')
@@ -133,7 +133,7 @@ export class AppRuntime {
           await this.connect(existing!, signal, autoOpen)
           return
         }
-        const current = existing ?? (await this.studio.allocate(this, gpu, signal, settings))
+        const current = existing ?? (await this.studio.allocate(this, signal, settings))
         signal.throwIfAborted()
         if (!restart) this.update({ phase: 'installing' })
         this.log('正在准备运行环境。')

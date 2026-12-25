@@ -1308,8 +1308,10 @@ select {
 .modal:has(.instanceForm) {
   width: min(748px, 94vw);
 }
-.instanceForm h3 {
+.hardwareHeader {
   margin: 21px 0 10px;
+}
+.hardwareHeader h3 {
   font-size: 13px;
 }
 .instanceForm .hardware {

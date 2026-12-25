@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Check, Play } from 'lucide-react'
 import { appIds, apps, type AppId } from '../../shared/apps'
-import { hardware, type GPU } from '../../shared/types'
+import { hardware, supportsHighMem, type GPU } from '../../shared/types'
 import { appViews } from './apps'
 import { Device, DriveLogo } from './components/Artwork'
 import { Modal, Switch, type Props } from './components/ui'
@@ -23,16 +23,18 @@ export function NewInstance({
   const [appId, select] = useState<AppId>(appIds[0])
   const [label, setLabel] = useState('')
   const [gpu, pick] = useState(state.settings.gpu)
+  const [highMem, setHighMem] = useState(false)
   const [auto, toggle] = useState(state.settings.autoOpen)
   const [pending, setPending] = useState(false)
   const view = appViews[appId]
+  const canSelectMemory = supportsHighMem(gpu)
   const warning = view.warning(state.settings)
   const count = Object.values(state.instances).filter((row) => row.phase !== 'idle').length
 
   async function start() {
     if (pending) return
     setPending(true)
-    if (await run({ type: 'start', appId, gpu, autoOpen: auto, label: label.trim() })) {
+    if (await run({ type: 'start', appId, gpu, highMem, autoOpen: auto, label: label.trim() })) {
       onCreated()
       close()
     } else setPending(false)
@@ -70,7 +72,25 @@ export function NewInstance({
             />
           </label>
         </div>
-        <h3>运行硬件</h3>
+        <div className="row hardwareHeader">
+          <h3>运行硬件</h3>
+          <div className="flex items-center gap-4">
+            <small>
+              {canSelectMemory
+                ? '申请更多系统内存，需 Colab Pro 或 Pro+'
+                : `${gpu} 内存规格固定，仅 CPU、T4 和 A100 可切换`}
+            </small>
+            <label className="inlineInfo">
+              <Switch
+                label="高内存"
+                value={highMem}
+                onChange={setHighMem}
+                disabled={!canSelectMemory}
+              />
+              高内存
+            </label>
+          </div>
+        </div>
         <div className="hardware" role="radiogroup" aria-label="硬件选择">
           {hardware.map((item) => (
             <button
@@ -78,7 +98,10 @@ export function NewInstance({
               role="radio"
               aria-checked={gpu === item}
               className={'hardwareCard ' + (gpu === item ? 'selected' : '')}
-              onClick={() => pick(item)}
+              onClick={() => {
+                pick(item)
+                if (!supportsHighMem(item)) setHighMem(false)
+              }}
             >
               <span className="radio">{gpu === item && <Check size={11} strokeWidth={3} />}</span>
               <Device gpu={item} />
@@ -115,7 +138,7 @@ export function NewInstance({
         </button>
         <button className="btn primary" disabled={pending || state.closing} onClick={start}>
           <Play fill="currentColor" />
-          确认启动 {gpu} 实例
+          确认启动 {gpu} {highMem && '高内存'}实例
         </button>
       </div>
     </Modal>
