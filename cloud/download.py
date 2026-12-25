@@ -34,6 +34,12 @@ def download_on_colab(
 
     import requests
 
+    def check_cancel():
+        if cancel.exists():
+            raise InterruptedError("任务已取消")
+
+    print("STUDIO_CHECKING", flush=True)
+    check_cancel()
     parts = validate_destination(project, folder, name, destination)
     parent = Path(drive_root)
     if not parent.is_dir():
@@ -46,16 +52,24 @@ def download_on_colab(
     target = parent / name
     if target.is_symlink():
         raise ValueError("目标文件不能是符号链接。")
+    check_cancel()
     if target.exists():
         if not target.is_file() or not target.stat().st_size:
             raise RuntimeError("同名文件为空或目标是目录，请先检查云盘。")
         if expected:
             digest = hashlib.sha256()
+            size = target.stat().st_size
+            checked = 0
+            last = time.monotonic()
+            print(f"STUDIO_VERIFY 0 {size}", flush=True)
             with target.open("rb") as existing:
                 for chunk in iter(lambda: existing.read(4 * 1024**2), b""):
-                    if cancel.exists():
-                        raise InterruptedError("任务已取消")
+                    check_cancel()
                     digest.update(chunk)
+                    checked += len(chunk)
+                    if time.monotonic() - last >= 1:
+                        print(f"STUDIO_VERIFY {checked} {size}", flush=True)
+                        last = time.monotonic()
             if digest.hexdigest() != expected:
                 raise RuntimeError("云盘中的同名文件校验失败，已保留原文件。")
             print("同名文件已通过 SHA-256 校验，跳过下载。")
@@ -65,6 +79,7 @@ def download_on_colab(
 
     def open_stream(link):
         for _ in range(10):
+            check_cancel()
             parts = urlsplit(link)
             if parts.scheme != "https" or not parts.hostname or parts.username is not None:
                 raise ValueError("拒绝无效或非 HTTPS 的跳转链接。")
@@ -72,7 +87,7 @@ def download_on_colab(
                 link,
                 stream=True,
                 allow_redirects=False,
-                timeout=(30, 120),
+                timeout=(15, 45),
                 headers={"Accept-Encoding": "identity"},
             )
             if not response.is_redirect:
@@ -83,7 +98,9 @@ def download_on_colab(
 
     partial = None
     try:
+        print("STUDIO_CONNECTING", flush=True)
         with open_stream(url) as response:
+            check_cancel()
             if response.status_code != 200:
                 raise RuntimeError(f"下载失败，HTTP {response.status_code}。请核对文件链接和访问权限。")
             mime = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
@@ -99,14 +116,13 @@ def download_on_colab(
             received = 0
             digest = hashlib.sha256()
             last = time.monotonic()
-            print(f"云端开始下载 {name}", flush=True)
+            print(f"STUDIO_PROGRESS 0 {total}", flush=True)
             with tempfile.NamedTemporaryFile(
                 dir=parent, prefix=".download-", suffix=".part", delete=False
             ) as out:
                 partial = Path(out.name)
-                for chunk in response.iter_content(chunk_size=4 * 1024**2):
-                    if cancel.exists():
-                        raise InterruptedError("任务已取消")
+                for chunk in response.iter_content(chunk_size=256 * 1024):
+                    check_cancel()
                     if not chunk:
                         continue
                     if not received and chunk[:256].lstrip().lower().startswith(
@@ -116,9 +132,12 @@ def download_on_colab(
                     out.write(chunk)
                     digest.update(chunk)
                     received += len(chunk)
-                    if time.monotonic() - last >= 1:
-                        print("STUDIO_PROGRESS", received, total, flush=True)
+                    if received == len(chunk) or time.monotonic() - last >= 1:
+                        print(f"STUDIO_PROGRESS {received} {total}", flush=True)
                         last = time.monotonic()
+                check_cancel()
+                print(f"STUDIO_PROGRESS {received} {total}", flush=True)
+                print("STUDIO_SAVING", flush=True)
         if not received or (total and received != total):
             raise RuntimeError("文件为空或下载长度不符。")
         checksum = digest.hexdigest()
@@ -126,12 +145,12 @@ def download_on_colab(
             raise RuntimeError("SHA-256 校验失败，未保存文件。")
         if target.is_symlink() or target.exists():
             raise RuntimeError("下载期间出现同名文件，已保留原文件。")
-        if cancel.exists():
-            raise InterruptedError("任务已取消")
+        check_cancel()
         partial.rename(target)
         partial = None
         return target, checksum, False
     except requests.RequestException as exc:
+        check_cancel()
         raise RuntimeError(f"云端网络请求失败（{type(exc).__name__}），请检查链接后重试。") from None
     finally:
         if partial:

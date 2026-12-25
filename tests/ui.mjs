@@ -47,6 +47,11 @@ if(read.includes('STUDIO_READY')){
 if(read.includes('STUDIO_INDEXED'))console.log('STUDIO_INDEXED')
 if(read.includes('STUDIO_RESULT')){
  const opt=JSON.parse(JSON.parse(read.split('\\n')[1].slice('studio_options=json.loads('.length,-1)))
+ if (opt.name === 'stuck.safetensors') {
+   console.log('STUDIO_CONNECTING')
+   setTimeout(()=>process.exit(1), 30000)
+   return
+ }
  console.log('STUDIO_PROGRESS 350 500');
  setTimeout(()=>console.log("STUDIO_RESULT "+JSON.stringify({size:500,sha256:"abc",name:opt.name,path:opt.folder+'/'+opt.name,date:'now',source:'mock'})),500)
 }
@@ -273,10 +278,28 @@ try {
       return [...elements].every((el) => el.scrollWidth <= el.clientWidth + 1)
     })
   )
+  await click('新建下载')
+  await picker.selectOption(second.id)
+  await page.locator('input[type=url]').fill('https://example.org/stuck.safetensors')
+  await click('解析')
+  await click('加入下载队列')
+  await wait('连接下载源')
+  await page.getByTitle('取消任务').click()
+  await wait('正在取消')
+  assert(await page.getByTitle('取消任务').isDisabled())
+  await click('工作台')
+  assert(await secondary.getByLabel('重启 ComfyUI').isDisabled())
   await secondary.getByLabel('停止实例').click()
+  await wait('强制停止实例？')
+  await click('取消')
+  assert.equal(readFileSync(join(tmp, 'stopped'), 'utf8'), canvas.name)
+  await secondary.getByText('强制停止实例', { exact: true }).click()
   await page.getByRole('dialog').getByText(second.id, { exact: true }).waitFor()
-  await click('确认停止')
+  await page.getByText(/未同步的文件可能丢失/).waitFor()
+  await shot('force-stop')
+  await click('确认强制停止')
   await secondary.waitFor({ state: 'detached' })
+  await wait('已取消')
   assert.equal(readFileSync(join(tmp, 'stopped'), 'utf8'), second.id)
   assert.equal(await primary.count(), 1)
   assert.equal(

@@ -10,7 +10,13 @@ import {
   Trash2,
   Folder
 } from 'lucide-react'
-import { downloadPath, type Action, type State, type Task } from '../../../shared/types'
+import {
+  downloadPath,
+  downloadStages,
+  type Action,
+  type State,
+  type Task
+} from '../../../shared/types'
 
 export type Run = (action: Action) => Promise<boolean>
 export interface Props {
@@ -30,13 +36,35 @@ export function duration(s: number) {
     .map((x) => String(Math.max(x, 0)).padStart(2, '0'))
     .join(':')
 }
-export function Clock({ since }: { since: number }) {
+function useNow() {
   const [now, tick] = useState(Date.now)
   useEffect(() => {
     const id = setInterval(() => tick(Date.now()), 1000)
     return () => clearInterval(id)
   }, [])
-  return <>{duration((now - since) / 1000)}</>
+  return now
+}
+export function Clock({ since }: { since: number }) {
+  return <>{duration((useNow() - since) / 1000)}</>
+}
+function TransferStatus({ t }: { t: Task }) {
+  const now = useNow()
+  const seconds = Math.max(0, Math.floor((now - (t.lastProgress ?? now)) / 1000))
+  const stage = downloadStages[t.stage ?? 'waiting']
+  if (t.stage === 'cancelling') return <>等待云端确认</>
+  if (seconds >= 15)
+    return (
+      <>
+        {stage} · {seconds} 秒无进展
+      </>
+    )
+  if (!t.rate) return <>{stage}</>
+  return (
+    <>
+      {formatBytes(t.rate)}/s
+      {t.bytes ? ' · ' + duration((t.bytes - t.received) / t.rate) : ''}
+    </>
+  )
 }
 export function Row({
   label,
@@ -146,7 +174,12 @@ export function TaskRow({
     progress = t.bytes ? Math.min((t.received / t.bytes) * 100, 100) : 0
   const labels = {
     queued: '排队中',
-    running: '下载中',
+    running:
+      t.stage === 'cancelling'
+        ? downloadStages.cancelling
+        : t.stage === 'verifying'
+          ? '校验中'
+          : '下载中',
     done: t.result || '已完成',
     failed: '失败',
     cancelled: '已取消'
@@ -185,12 +218,15 @@ export function TaskRow({
       <div className="text-right">
         <span className={'taskStatus ' + t.status}>
           {running ? <LoaderCircle className="spin" /> : t.status === 'done' ? <Check /> : null}
-          {running && progress ? progress.toFixed(1) + '%' : labels[t.status]}
+          {running && t.stage === 'receiving' && t.received
+            ? progress
+              ? progress.toFixed(1) + '%'
+              : '已接收 ' + formatBytes(t.received)
+            : labels[t.status]}
         </span>
         {running && (
           <div className="taskMeta">
-            {t.rate ? formatBytes(t.rate) + '/s' : '准备中'}
-            {t.bytes && t.rate ? ' · ' + duration((t.bytes - t.received) / t.rate) : ''}
+            <TransferStatus t={t} />
           </div>
         )}
       </div>
@@ -209,6 +245,7 @@ export function TaskRow({
             <button
               className="icon"
               title="取消任务"
+              disabled={t.stage === 'cancelling'}
               onClick={() => run({ type: 'cancel', id: t.id })}
             >
               <X />

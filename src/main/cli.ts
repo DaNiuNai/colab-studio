@@ -110,14 +110,16 @@ export class Cli {
         failure = '',
         url: string | undefined,
         sent = false
-      const abort = (): void => {
-        failure = '操作已中止'
+      const interrupt = (reason: string): void => {
+        failure = reason
         child.kill()
+        // A launcher may leave its pipes open in a descendant after it exits.
+        child.stdin.destroy()
+        child.stdout.destroy()
+        child.stderr.destroy()
       }
-      const timer = setTimeout(() => {
-        failure = `${args[0]} 等待超时`
-        child.kill()
-      }, opts.timeout ?? 90000)
+      const abort = (): void => interrupt('操作已中止')
+      const timer = setTimeout(() => interrupt(`${args[0]} 等待超时`), opts.timeout ?? 90000)
       opts.signal?.addEventListener('abort', abort, { once: true })
       child.stdin.on('error', () => {})
       const mounting = args[0] === 'drivemount'
@@ -211,11 +213,16 @@ export class Cli {
       ...opts
     })
   }
-  async upload(name: string, file: string, content: string): Promise<void> {
+  async upload(
+    name: string,
+    file: string,
+    content: string,
+    opts: Pick<RunOptions, 'signal' | 'timeout'> = {}
+  ): Promise<void> {
     const path = join(this.store.temp, randomUUID() + '.txt')
     try {
       writeFileSync(path, content, { mode: 0o600, flag: 'wx' })
-      await this.run(['upload', '-s', name, path, file])
+      await this.run(['upload', '-s', name, path, file], opts)
     } finally {
       if (existsSync(path)) rmSync(path, { force: true })
     }

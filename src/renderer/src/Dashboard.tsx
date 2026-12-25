@@ -123,7 +123,7 @@ function InstanceCard({
 }: ViewProps & { current: InstanceState }) {
   const [details, expand] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [confirm, setConfirm] = useState<'restart' | 'stop'>()
+  const [confirm, setConfirm] = useState<'restart' | 'stop' | 'forceStop'>()
   const { id, phase, session, stats, gpu, port, label } = current
   const appId = current.appId as AppId
   const { name, interruptHint } = apps[appId]
@@ -133,6 +133,8 @@ function InstanceCard({
   const failed = phase === 'idle'
   const stopping = phase === 'stopping'
   const downloading = isDownloading(state, session)
+  const canForce = (ready || recover) && !!session
+  const force = confirm === 'forceStop'
   const blocked = '请先等待此实例的下载结束或取消下载'
   const url = 'http://127.0.0.1:' + port + '/'
   const title = instanceTitle(current)
@@ -215,10 +217,10 @@ function InstanceCard({
             !stopping && (
               <button
                 className="icon stopInstance"
-                title={downloading ? blocked : stopText + ' · ' + title}
+                title={(downloading && canForce ? '强制停止实例' : stopText) + ' · ' + title}
                 aria-label={stopText}
-                disabled={downloading}
-                onClick={() => setConfirm('stop')}
+                disabled={downloading && !canForce}
+                onClick={() => setConfirm(downloading ? 'forceStop' : 'stop')}
               >
                 <Square />
               </button>
@@ -262,7 +264,15 @@ function InstanceCard({
       )}
       {recover && <p className="desc">原实例可能仍在计费。{view.recoveryHint}</p>}
       {phase === 'waiting' && <p className="desc">正在等待上一台实例完成分配和云盘挂载。</p>}
-      {downloading && <p className="desc">正在下载，任务结束或取消后可重启或停止此实例。</p>}
+      {downloading && canForce && (
+        <p className="desc">
+          请先尝试取消下载。若任务无响应，可{' '}
+          <button className="link" onClick={() => setConfirm('forceStop')}>
+            强制停止实例
+          </button>
+          。
+        </p>
+      )}
       <ErrorLine text={current.error} />
       {current.warning && <div className="note">{current.warning}</div>}
       {details && (
@@ -332,11 +342,22 @@ function InstanceCard({
               在此实例下载
             </button>
           )}
+          {canForce && !downloading && (
+            <button className="link" onClick={() => setConfirm('forceStop')}>
+              强制停止实例
+            </button>
+          )}
         </div>
       )}
       {confirm && !stopping && !failed && (
         <Modal
-          title={confirm === 'restart' ? '重启 ' + name + '？' : stopText + '？'}
+          title={
+            force
+              ? '强制停止实例？'
+              : confirm === 'restart'
+                ? '重启 ' + name + '？'
+                : stopText + '？'
+          }
           hint={interruptHint}
           close={() => setConfirm(undefined)}
         >
@@ -349,11 +370,13 @@ function InstanceCard({
           </div>
           <div className="note">
             <div>
-              {confirm === 'restart'
-                ? '保留当前实例和云盘挂载，继续计费。' + view.restartHint
-                : '只释放所选实例，其他实例继续运行。已挂载的云盘将在释放前同步。'}
+              {force
+                ? '将中断此实例的下载和生成，跳过 Google Drive 同步并直接释放实例。未同步的文件可能丢失。其他实例不受影响。'
+                : confirm === 'restart'
+                  ? '保留当前实例和云盘挂载，继续计费。' + view.restartHint
+                  : '只释放所选实例，其他实例继续运行。已挂载的云盘将在释放前同步。'}
               {confirm === 'restart' && warning && <p>{warning}</p>}
-              {downloading && <p>{blocked}</p>}
+              {downloading && !force && <p>{blocked}</p>}
             </div>
           </div>
           <div className="actions">
@@ -361,14 +384,14 @@ function InstanceCard({
               取消
             </button>
             <button
-              className={'btn ' + (confirm === 'stop' ? 'dangerFill' : 'primary')}
-              disabled={downloading || (confirm === 'restart' && !canRestart)}
+              className={'btn ' + (confirm === 'restart' ? 'primary' : 'dangerFill')}
+              disabled={force ? !canForce : downloading || (confirm === 'restart' && !canRestart)}
               onClick={() => {
                 void run({ type: confirm, instance: id })
                 setConfirm(undefined)
               }}
             >
-              {confirm === 'restart' ? '确认重启' : '确认停止'}
+              {force ? '确认强制停止' : confirm === 'restart' ? '确认重启' : '确认停止'}
             </button>
           </div>
         </Modal>

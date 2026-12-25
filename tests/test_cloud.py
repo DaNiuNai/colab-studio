@@ -199,7 +199,51 @@ class DownloadTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             run_download({**options, **extra}, self.drive)
         self.assertFalse(ticket.exists())
+        self.events = output.getvalue().splitlines()
+        if self.events[-1] == "STUDIO_CANCELLED":
+            self.assertFalse((self.drive / "cancel").exists())
+            return None
         return json.loads(output.getvalue().split("STUDIO_RESULT ")[-1])
+
+    def test_first_chunk_and_existing_file_report_progress(self):
+        size = len(self.payload)
+        self.response.headers["Content-Length"] = str(size)
+        self.fetch("data", "tiny.json")
+        self.assertEqual(self.events[:4], [
+            "STUDIO_CHECKING", "STUDIO_CONNECTING",
+            f"STUDIO_PROGRESS 0 {size}", f"STUDIO_PROGRESS {size} {size}",
+        ])
+        self.assertEqual(self.events[-2], "STUDIO_SAVING")
+        self.assertTrue(self.fetch("data", "tiny.json")["skipped"])
+        self.assertIn(f"STUDIO_VERIFY 0 {size}", self.events)
+        self.requests.get.assert_called_once()
+
+    def test_cancel_before_connect_and_between_redirects(self):
+        cancel = self.drive / "cancel"
+        cancel.touch()
+        self.assertIsNone(self.fetch("data", "tiny.json"))
+        self.requests.get.assert_not_called()
+
+        def redirect(*args, **kwargs):
+            cancel.touch()
+            self.response.is_redirect = True
+            self.response.headers["Location"] = "/other"
+            return self.response
+
+        self.requests.get.side_effect = redirect
+        self.assertIsNone(self.fetch("data", "tiny.json"))
+        self.requests.get.assert_called_once()
+        self.response.iter_content.assert_not_called()
+
+    def test_cancel_during_transfer_removes_partial_and_never_publishes(self):
+        def chunks(**kwargs):
+            yield self.payload
+            (self.drive / "cancel").touch()
+            yield self.payload
+
+        self.response.iter_content.side_effect = chunks
+        self.assertIsNone(self.fetch("data", "tiny.json"))
+        self.assertEqual(list((self.home / "data").iterdir()), [])
 
     def test_project_files_and_model_metadata_are_separate(self):
         result = self.fetch("datasets/demo", "config.json")

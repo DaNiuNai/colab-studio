@@ -98,12 +98,25 @@ export type ModelMeta = {
   fileId?: number
   page: string
 }
+export const downloadStages = {
+  resolving: '获取下载链接',
+  uploading: '发送下载链接',
+  waiting: '等待云端执行',
+  checking: '检查云盘',
+  verifying: '校验已有文件',
+  connecting: '连接下载源',
+  receiving: '接收文件',
+  saving: '保存到云盘',
+  cancelling: '正在取消'
+}
 export type Task = Selection & {
   instance?: string
   meta?: ModelMeta
   id: string
   created: number
   status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+  stage?: keyof typeof downloadStages
+  lastProgress?: number
   error?: string
   bytes?: number
   linkedVae?: boolean
@@ -179,7 +192,7 @@ export function isDownloading(state: State, session?: Session): boolean {
 }
 export type Action =
   | { type: 'start'; appId: string; gpu: GPU; autoOpen: boolean; label?: string }
-  | { type: 'stop' | 'open' | 'reconnect' | 'restart'; instance: string }
+  | { type: 'stop' | 'forceStop' | 'open' | 'reconnect' | 'restart'; instance: string }
   | {
       type:
         | 'refresh'

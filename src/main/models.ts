@@ -148,7 +148,8 @@ function request(
   path: string,
   key: string,
   download: boolean,
-  proxy: string
+  proxy: string,
+  signal?: AbortSignal
 ): Promise<Raw | string> {
   if (!origins.includes(host)) throw Error('未知 API 站点。')
   return new Promise((resolve, reject) => {
@@ -156,6 +157,7 @@ function request(
       {
         hostname: host,
         path,
+        signal,
         agent: proxy ? new HttpsProxyAgent(proxy) : false,
         headers: {
           'User-Agent': 'Colab-Studio/0.1',
@@ -228,14 +230,15 @@ export class Models {
     private getKey: () => Promise<string>,
     private getProxy: () => string
   ) {}
-  private async api(host: string, path: string, download = false) {
+  private async api(host: string, path: string, download = false, signal?: AbortSignal) {
     const key = await this.getKey(),
       proxy = this.getProxy()
     const attempts =
       proxy && Date.now() < this.proxyUntil ? [proxy, ''] : proxy ? ['', proxy] : ['']
     for (const via of attempts) {
+      signal?.throwIfAborted()
       try {
-        const data = await request(host, path, key, download, via)
+        const data = await request(host, path, key, download, via, signal)
         this.proxyUntil = via ? Date.now() + 120000 : 0
         return data
       } catch (e) {
@@ -294,14 +297,15 @@ export class Models {
       source: page.host
     }
   }
-  async resolve(item: Task): Promise<string> {
+  async resolve(item: Task, signal?: AbortSignal): Promise<string> {
     const page = parseSource(item.url)
     if (page.kind === 'direct') return page.url.href
     const query = item.linkedVae ? 'type=VAE' : 'fileId=' + id(item.file)
     return (await this.api(
       page.host,
       `/api/download/models/${id(item.version)}?${query}`,
-      true
+      true,
+      signal
     )) as string
   }
 }

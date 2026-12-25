@@ -67,13 +67,13 @@ export class AppRuntime {
       this.statsRunning = false
     }
   }
-  private async release(): Promise<void> {
+  private async release(force = false): Promise<void> {
     const { session } = this.state
     if (!session) return
     this.tunnel.close()
     this.update({ phase: 'stopping', port: undefined, stats: undefined, warning: undefined })
     try {
-      await this.studio.release(session)
+      await this.studio.release(session, force)
     } catch (e) {
       this.update({ phase: 'recovery' })
       throw e
@@ -180,9 +180,14 @@ export class AppRuntime {
       this.studio.retire(this)
     })
   }
-  async stop(): Promise<void> {
+  async stop(force = false): Promise<void> {
     if (this.stopping) return this.stopping
-    if (isDownloading(this.studio.state, this.state.session))
+    if (
+      force &&
+      (!this.state.session || this.launch || !['ready', 'recovery'].includes(this.state.phase))
+    )
+      throw Error('请在实例运行中或连接中断时强制停止。')
+    if (!force && isDownloading(this.studio.state, this.state.session))
       throw Error('此实例正在下载，请等待任务结束或取消下载。')
     if (this.launch) {
       this.controller?.abort()
@@ -190,7 +195,7 @@ export class AppRuntime {
       return
     }
     this.update({ error: undefined })
-    this.stopping = this.release()
+    this.stopping = this.release(force)
       .catch((e) => this.error(e))
       .finally(() => {
         this.stopping = undefined

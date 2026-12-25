@@ -15,6 +15,7 @@ import {
 import { configSchema, labelSchema, type Store } from './storage'
 import { Cli, message, scrub } from './cli'
 import { Models } from './models'
+import { DownloadCancelled, DownloadTransfer, DownloadUnconfirmed } from './download'
 import { applications, type Application } from './apps'
 import { AppRuntime } from './runtime'
 import type { Vault } from './vault'
@@ -62,8 +63,7 @@ export class Studio {
   private inventory: ModelInfo[]
   private consumer?: Promise<void>
   private legacyStop?: Promise<void>
-  private cancelFile?: { id: string; file: string; session: string }
-  private cancelId?: string
+  private active?: DownloadTransfer
   private logBuffer: Log[] = []
   private flushTimer?: ReturnType<typeof setTimeout>
   private refreshController?: AbortController
@@ -104,6 +104,9 @@ export class Studio {
     for (const t of queue)
       if (t.status === 'running') {
         t.status = 'failed'
+        t.stage = undefined
+        t.lastProgress = undefined
+        t.rate = 0
         t.error = '上次下载中断，请检查后重试。'
       }
     this.logBuffer = store.read<Log[]>('logs/recent.json', []).slice(-400)
@@ -290,10 +293,12 @@ export class Studio {
     await this.syncIndex(session)
     return session
   }
-  async release(session: Session): Promise<void> {
+  async release(session: Session, force = false): Promise<void> {
     const { name, mounted } = session
     this.log('实例', '正在释放 ' + name, 'info', name)
-    if (mounted) {
+    if (force) {
+      this.log('实例', '正在强制停止，跳过云盘同步。', 'warning', name)
+    } else if (mounted) {
       try {
         await this.cli.exec(name, 'stop', {})
       } catch {
@@ -301,7 +306,9 @@ export class Studio {
       }
     }
     try {
-      await this.cli.run(['stop', '-s', name], { allowMissing: true })
+      const stopping = this.cli.run(['stop', '-s', name], { allowMissing: true })
+      if (force && this.active?.instance === name) this.active.forceStop(stopping)
+      await stopping
     } catch (e) {
       throw Error(`未确认 ${name} 已释放，可能仍在计费。${message(e)}`, { cause: e })
     }
@@ -383,11 +390,20 @@ export class Studio {
       task.error = undefined
       this.update({ queueState: '正在使用 ' + session.gpu + ' · ' + session.name })
       this.persistQueue()
+      this.active = new DownloadTransfer(session.name, task, this.cli, this.models, () =>
+        this.update()
+      )
+      this.log('下载', '开始下载 ' + downloadPath(task), 'info', session.name)
       try {
-        await this.transfer(session, task)
+        this.complete(task, await this.active.run())
       } catch (e) {
-        task.status = this.cancelId === task.id ? 'cancelled' : 'failed'
+        task.status = e instanceof DownloadCancelled ? 'cancelled' : 'failed'
         task.error = task.status === 'failed' ? scrub(message(e)) : undefined
+        if (
+          e instanceof DownloadUnconfirmed &&
+          s.queue.some((t) => t.status === 'queued' && t.instance === session.name)
+        )
+          s.queuePaused = true
         this.log(
           '下载',
           task.name + ' · ' + (task.error || '已取消'),
@@ -396,81 +412,37 @@ export class Studio {
         )
       } finally {
         task.rate = 0
-        this.cancelFile = undefined
-        this.cancelId = undefined
+        task.stage = undefined
+        task.lastProgress = undefined
+        this.active = undefined
         this.persistQueue()
       }
     }
   }
-  private async transfer(session: Session, t: Task): Promise<void> {
-    const name = session.name
-    const ticket = 'content/studio-' + randomUUID()
-    const cancel = ticket + '-cancel'
-    const link = await this.models.resolve(t)
-    if (this.cancelId === t.id) throw Error('已取消')
-    this.log('下载', '开始下载 ' + downloadPath(t), 'info', name)
-    let time = Date.now(),
-      received = 0
-    try {
-      await this.cli.upload(name, ticket, link)
-      this.cancelFile = { id: t.id, file: cancel, session: name }
-      if (this.cancelId === t.id) throw Error('已取消')
-      const output = await this.cli.exec(
-        name,
-        'download',
-        {
-          ticket: '/' + ticket,
-          cancel: '/' + cancel,
-          project: t.project,
-          destination: t.destination ?? 'model',
-          folder: t.folder,
-          name: t.name,
-          sha: t.sha || null,
-          source: t.source,
-          meta: t.meta
-        },
-        {
-          onLine: (line) => {
-            const match = line.match(/^STUDIO_PROGRESS (\d+) (\d+)/)
-            if (!match) return
-            const now = Date.now()
-            t.rate = ((+match[1] - received) * 1000) / Math.max(1, now - time)
-            time = now
-            received = t.received = +match[1]
-            t.bytes = +match[2] || t.bytes
-            this.update()
-          }
-        }
-      )
-      const line = output.split(/\r?\n/).find((x) => x.startsWith('STUDIO_RESULT '))
-      if (!line) throw Error('未确认云盘写入，请核对目标文件。')
-      const raw = JSON.parse(line.slice(14)),
-        info = modelInfo.parse(raw)
-      if (
-        info.path !== [t.folder, t.name].filter(Boolean).join('/') ||
-        !info.size ||
-        (t.sha && info.sha256 !== t.sha)
-      )
-        throw Error('文件校验失败，请检查云盘。')
-      t.status = 'done'
-      t.bytes = t.received = info.size
-      t.result = raw.skipped ? '已存在，跳过' : '已保存'
-      if (t.destination !== 'file')
-        this.saveInventory([...this.inventory.filter((x) => x.path !== info.path), info])
-      this.log('下载', t.result + ' · ' + downloadPath(t), 'success', name)
-    } catch (e) {
-      await this.cli.run(['rm', '-s', name, ticket], { timeout: 15000 }).catch(() => {})
-      throw e
-    }
+  private complete(t: Task, output: string): void {
+    const line = output.split(/\r?\n/).find((x) => x.startsWith('STUDIO_RESULT '))
+    if (!line) throw Error('未确认云盘写入，请核对目标文件。')
+    const raw = JSON.parse(line.slice(14)),
+      info = modelInfo.parse(raw)
+    if (
+      info.path !== [t.folder, t.name].filter(Boolean).join('/') ||
+      !info.size ||
+      (t.sha && info.sha256 !== t.sha)
+    )
+      throw Error('文件校验失败，请检查云盘。')
+    t.status = 'done'
+    t.bytes = t.received = info.size
+    t.result = raw.skipped ? '已存在，跳过' : '已保存'
+    if (t.destination !== 'file')
+      this.saveInventory([...this.inventory.filter((x) => x.path !== info.path), info])
+    this.log('下载', t.result + ' · ' + downloadPath(t), 'success', t.instance)
   }
-  private async cancel(id: string): Promise<void> {
+  private cancel(id: string): void {
     const t = this.state.queue.find((x) => x.id === id)
     if (t?.status === 'queued') t.status = 'cancelled'
-    else if (t?.status === 'running') {
-      this.cancelId = id
-      if (this.cancelFile?.id === id)
-        await this.cli.upload(this.cancelFile.session, this.cancelFile.file, 'cancel')
+    else if (t?.status === 'running' && this.active?.task === t && t.stage !== 'cancelling') {
       this.log('下载', '正在请求取消 ' + t.name, 'info', t.instance)
+      this.active.cancel()
     }
     this.persistQueue()
   }
@@ -481,8 +453,7 @@ export class Studio {
     this.update({ closing: true, queuePaused: true })
     if (this.state.auth) this.cli.driveAuth('cancel')
     this.refreshController?.abort()
-    const t = this.state.queue.find((x) => x.status === 'running')
-    if (t) await this.cancel(t.id).catch(() => {})
+    this.active?.cancel()
     await this.consumer
     await Promise.all(Object.values(this.runtimes).map((runtime) => runtime.stop()))
     try {
@@ -540,7 +511,8 @@ export class Studio {
         return runtime.start(a.type === 'reconnect', a.type)
       }
       case 'stop':
-        return this.runtime(a.instance).stop()
+      case 'forceStop':
+        return this.runtime(a.instance).stop(a.type === 'forceStop')
       case 'open':
         return this.runtime(a.instance).open()
       case 'openFolder':

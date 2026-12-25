@@ -369,6 +369,193 @@ test('queue pause, cancel, retry and duplicate handling', async (t) => {
   assert.deepEqual(tasks, ['a.pt'])
   await studio.shutdown()
 })
+test('cancelling during link resolution or upload releases the queue before late replies', async (t) => {
+  const { studio, action, enqueue, tasks } = app(t)
+  await action({ type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const resolve = studio.models.resolve.bind(studio.models)
+  const upload = studio.cli.upload.bind(studio.cli)
+  const link = Promise.withResolvers<string>()
+  const ticket = Promise.withResolvers<void>()
+  studio.models.resolve = () => link.promise
+  await enqueue('early.pt')
+  const task = studio.state.queue[0]
+  assert.equal(task.stage, 'resolving')
+  await action({ type: 'cancel', id: task.id })
+  await until(() => !studio.state.queueState)
+  assert.equal(task.status, 'cancelled')
+  studio.models.resolve = resolve
+  studio.cli.upload = () => ticket.promise
+  await action({ type: 'retry', id: task.id })
+  await until(() => task.stage === 'uploading')
+  await action({ type: 'cancel', id: task.id })
+  await until(() => !studio.state.queueState)
+  assert.equal(task.status, 'cancelled')
+  studio.cli.upload = upload
+  ticket.resolve()
+  link.resolve(sample.url)
+  await action({ type: 'retry', id: task.id })
+  await until(() => !studio.state.queueState)
+  assert.deepEqual(tasks, ['early.pt'])
+  assert.equal(task.status, 'done')
+  await studio.shutdown()
+})
+test('cancel sends one marker and honours the remote acknowledgement', async (t) => {
+  const { studio, action, enqueue, calls } = app(t)
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const exec = studio.cli.exec.bind(studio.cli)
+  const ack = Promise.withResolvers<string>()
+  studio.cli.exec = (name, script, options, opts) =>
+    script === 'download' ? ack.promise : exec(name, script, options, opts)
+  await enqueue('slow.pt')
+  const [task] = studio.state.queue
+  await until(() => task.stage === 'waiting')
+  await action({ type: 'cancel', id: task.id })
+  await action({ type: 'cancel', id: task.id })
+  assert.equal(task.stage, 'cancelling')
+  assert.equal(
+    calls.filter(([cmd, , , , file]) => cmd === 'upload' && file.endsWith('-cancel')).length,
+    1
+  )
+  ack.resolve('STUDIO_CANCELLED\r\n')
+  await until(() => !studio.state.queueState)
+  assert.equal(task.status, 'cancelled')
+  assert.equal(task.stage, undefined)
+  assert.equal(task.error, undefined)
+  assert.equal(latest(studio).phase, 'ready')
+  await studio.shutdown()
+})
+test('only new progress extends the idle deadline and a stuck cancel cannot block the queue forever', async (t) => {
+  const { studio, action, enqueue, calls } = app(t)
+  await action({ type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const exec = studio.cli.exec.bind(studio.cli)
+  const upload = studio.cli.upload.bind(studio.cli)
+  let report!: (line: string) => void
+  let signal!: AbortSignal
+  studio.cli.exec = (name, script, options, opts) => {
+    if (script !== 'download') return exec(name, script, options, opts)
+    signal = opts!.signal!
+    report = opts!.onLine!
+    report('STUDIO_CONNECTING')
+    return new Promise(() => {})
+  }
+  studio.cli.upload = (...args) => (args[2] === 'cancel' ? new Promise(() => {}) : upload(...args))
+  studio.flush()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await enqueue('silent.pt')
+  const [task] = studio.state.queue
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(task.stage, 'connecting')
+  await enqueue('later.pt')
+  t.mock.timers.tick(170_000)
+  report('STUDIO_PROGRESS 10 100')
+  t.mock.timers.tick(170_000)
+  assert.equal(task.stage, 'receiving')
+  report('STUDIO_PROGRESS 10 100')
+  t.mock.timers.tick(10_000)
+  assert.equal(task.stage, 'cancelling')
+  report('STUDIO_PROGRESS 20 100')
+  t.mock.timers.tick(10_000)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(studio.state.queueState, '')
+  assert(signal.aborted)
+  assert.equal(task.status, 'failed')
+  assert.match(task.error!, /3 分钟无进展.*未确认取消/)
+  assert.equal(task.received, 10)
+  assert.equal(studio.state.queue[1].status, 'queued')
+  assert(studio.state.queuePaused)
+  assert(!calls.some(([cmd]) => cmd === 'stop'))
+  assert.equal(latest(studio).phase, 'ready')
+  await studio.shutdown()
+})
+test('force stop skips the busy kernel, ignores late output and leaves a second VM usable', async (t) => {
+  const { studio, action, enqueue, calls, store } = app(t)
+  for (let i = 0; i < 2; ++i) {
+    await action({ type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: false })
+    await until(() => latest(studio).phase === 'ready')
+  }
+  const [first, second] = Object.values(studio.state.instances)
+  const exec = studio.cli.exec.bind(studio.cli)
+  const late = Promise.withResolvers<string>()
+  let report!: (line: string) => void
+  let signal!: AbortSignal
+  const synced: string[] = []
+  studio.cli.exec = (name, script, options, opts) => {
+    if (script === 'stop') synced.push(name)
+    if (script === 'download' && name === first.id) {
+      report = opts!.onLine!
+      signal = opts!.signal!
+      return late.promise
+    }
+    return exec(name, script, options, opts)
+  }
+  await enqueue('stuck.pt', first.id)
+  await enqueue('other.pt', second.id)
+  const [stuck, other] = studio.state.queue
+  await until(() => stuck.stage === 'waiting')
+  await assert.rejects(action({ type: 'stop', instance: first.id }), /正在下载/)
+  await action({ type: 'cancel', id: stuck.id })
+  await action({ type: 'forceStop', instance: first.id })
+  await until(() => !studio.state.queueState)
+  assert(signal.aborted)
+  assert.deepEqual(synced, [])
+  assert.deepEqual(
+    calls.filter(([cmd]) => cmd === 'stop'),
+    [['stop', '-s', first.id]]
+  )
+  assert.equal(studio.state.instances[first.id], undefined)
+  assert.equal(second.phase, 'ready')
+  assert.equal(other.status, 'done')
+  report('STUDIO_PROGRESS 90 100')
+  late.resolve(
+    'STUDIO_RESULT ' +
+      JSON.stringify({
+        path: sample.folder + '/stuck.pt',
+        name: 'stuck.pt',
+        size: 100,
+        sha256: sha,
+        source: 'test',
+        date: 'now'
+      })
+  )
+  await delay(5)
+  assert.equal(stuck.status, 'cancelled')
+  assert.equal(stuck.received, 0)
+  assert.equal(studio.state.modelCount, 1)
+  assert.deepEqual(store.read('sessions.json', null), {
+    instances: [{ appId: second.appId, session: second.session }]
+  })
+  await studio.shutdown()
+  assert.deepEqual(synced, [second.id])
+})
+test('failed force stop preserves the VM and does not claim the download was cancelled', async (t) => {
+  const { studio, action, store, enqueue } = app(t)
+  await action({ type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: false })
+  await until(() => latest(studio).phase === 'ready')
+  const { id: instance } = latest(studio)
+  const run = studio.cli.run.bind(studio.cli)
+  studio.cli.run = async (args, opts) => {
+    if (opts?.input?.includes('STUDIO_RESULT')) return new Promise(() => {})
+    if (args[0] === 'stop') throw Error('offline')
+    return run(args, opts)
+  }
+  await enqueue('stuck.pt')
+  const [task] = studio.state.queue
+  await until(() => task.stage === 'waiting')
+  await action({ type: 'forceStop', instance })
+  await until(() => !studio.state.queueState)
+  assert.equal(task.status, 'failed')
+  assert.match(task.error!, /下载可能仍在运行/)
+  assert.equal(latest(studio).phase, 'recovery')
+  assert.match(latest(studio).error!, /可能仍在计费/)
+  assert.equal(store.sessions(applications).owned[0].session.name, instance)
+  studio.cli.run = run
+  await action({ type: 'forceStop', instance })
+  assert.equal(studio.busy, false)
+  assert.deepEqual(store.read('sessions.json', null), {})
+})
 test('failure to release is persisted and cannot be cleared using only the app ID', async (t) => {
   const { studio, action, store, calls } = app(t)
   const run = studio.cli.run.bind(studio.cli)
