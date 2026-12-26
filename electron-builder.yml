@@ -1,5 +1,6 @@
 appId: studio.colab.desktop
 productName: Colab Studio
+artifactName: '${name}-${version}-${os}-${arch}.${ext}'
 directories:
   buildResources: build
 files:

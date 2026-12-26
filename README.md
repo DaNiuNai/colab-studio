@@ -2,6 +2,16 @@
 
 跨平台桌面应用，用于在 Google Colab 上启动、重启和停止 ComfyUI、查看计算单元用量，并将模型下载到 Google Drive。可选启用 ComfyUI Manager，将自定义节点保存在云盘并自动恢复依赖。
 
+## 下载安装包
+
+在 [GitHub Releases](https://github.com/DaNiuNai/colab-studio/releases/latest) 下载对应平台的文件。运行应用仍需 OpenSSH 和已登录的 [Google Colab CLI](https://github.com/googlecolab/google-colab-cli)。
+
+- Windows x64 下载 `.exe`，安装向导中可以选择安装目录。
+- macOS 下载 `.dmg`，Apple 芯片选 `arm64`，Intel 选 `x64`。
+- Linux x64 下载 `.AppImage` 并赋予执行权限，或下载 `.tar.gz` 解压运行。
+
+Windows 安装包没有代码签名，macOS 应用未经 Apple 公证，系统可能提示无法验证开发者。
+
 ## 本地运行
 
 需要 Node.js 24、pnpm 12、OpenSSH 和已登录的 [Google Colab CLI](https://github.com/googlecolab/google-colab-cli)。
@@ -12,6 +22,10 @@ pnpm dev
 ```
 
 详见[使用说明](使用说明.md)。
+
+## 发布版本
+
+推送 `v0.1.0` 这样的版本标签，或在 [Actions → 发布安装包](https://github.com/DaNiuNai/colab-studio/actions/workflows/release.yml) 中选择分支并填写版本标签。工作流使用标签中的版本号打包，三端都成功后统一发布到 GitHub Releases。手动运行时会为所选提交创建缺少的标签，已有标签必须指向该提交。带预发布后缀的标签（如 `v0.2.0-beta.1`）会发布为预发布版。
 
 ## 测试
 
