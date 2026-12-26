@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from cloud.download import run_download
+from cloud.index import read_metadata
 
 CLOUD = Path(__file__).resolve().parents[1] / "cloud"
 SCRIPT = "\n".join((CLOUD / name).read_text(encoding="utf-8") for name in ("server.py", "comfyui.py"))
@@ -23,7 +24,8 @@ class CloudTest(unittest.TestCase):
         self.base = Path(directory)
         self.project = self.base / "drive" / "MyDrive" / "My Project"
         self.project.mkdir(parents=True)
-        self.nodes = self.project / "custom_nodes"
+        self.comfy = self.project / "comfyui"
+        self.nodes = self.comfy / "custom_nodes"
         self.root = self.base / "ComfyUI-v0.49.0"
         self.checkout()
         torch = MagicMock()
@@ -67,8 +69,11 @@ class CloudTest(unittest.TestCase):
         self.assertNotEqual(output1, output2)
         for output in [output1, output2]:
             self.assertTrue(output.is_dir())
-            self.assertEqual(output.parent, self.project / "output")
-            self.assertIn(f"STUDIO_OUTPUT output/{output.name}", self.logs.getvalue())
+            self.assertEqual(output.parent, self.comfy / "output")
+            self.assertIn(f"STUDIO_OUTPUT comfyui/output/{output.name}", self.logs.getvalue())
+        self.assertEqual(set(self.project.iterdir()), {self.comfy})
+        for option, folder in [("--models-directory", "models"), ("--user-directory", "user"), ("--input-directory", "input")]:
+            self.assertEqual(Path(first[first.index(option) + 1]), self.comfy / folder)
 
     def test_enable_and_disable_on_same_instance(self):
         args = self.launch()
@@ -85,7 +90,7 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(args[args.index("--output-directory") + 1], output)
         self.assertIn("--enable-manager", args)
         self.assertNotIn("--disable-all-custom-nodes", args)
-        self.assertEqual(args[args.index("--base-directory") + 1], str(self.project))
+        self.assertEqual(args[args.index("--base-directory") + 1], str(self.comfy))
         self.assertEqual(args[args.index("--temp-directory") + 1], str(self.root))
         self.assertTrue(self.nodes.is_dir())
         self.pip.assert_called_once()
@@ -102,7 +107,7 @@ class CloudTest(unittest.TestCase):
         self.cli_args.write_text("--base-directory --disable-api-nodes")
         args = self.launch()
         self.assertNotIn("--models-directory", args)
-        self.assertEqual(args[args.index("--base-directory") + 1], str(self.project))
+        self.assertEqual(args[args.index("--base-directory") + 1], str(self.comfy))
         self.assertEqual(args[args.index("--temp-directory") + 1], str(self.root))
         self.assertIn("--disable-all-custom-nodes", args)
         self.assertNotIn("--disable-partner-nodes", args)
@@ -279,14 +284,21 @@ class DownloadTest(unittest.TestCase):
         self.response.headers["Content-Type"] = "application/octet-stream"
         model = self.fetch("loras", "example.pt", "model")
         self.assertEqual(model["path"], "loras/example.pt")
-        self.assertTrue((self.home / "models" / model["path"]).is_file())
-        self.assertEqual(len(list((self.home / "metadata" / "models").glob("*.json"))), 1)
+        comfy = self.home / "comfyui"
+        self.assertTrue((comfy / "models" / model["path"]).is_file())
+        self.assertEqual(len(list((comfy / "metadata" / "models").glob("*.json"))), 1)
+        self.assertFalse((self.home / "metadata").exists())
+        self.assertFalse((self.home / "models").exists())
+        with redirect_stdout(io.StringIO()) as output:
+            read_metadata(self.home.name, self.drive)
+        self.assertIn('"path": "loras/example.pt"', output.getvalue())
+        self.assertIn("STUDIO_INDEXED", output.getvalue())
 
     def test_invalid_directory_html_and_checksum_cannot_write_a_file(self):
-        for folder in ["ColabStudio/models", "Comfy-Colab/models"]:
+        for folder in ["ColabStudio/models", "Comfy-Colab/models", "comfyui/models"]:
             with self.assertRaises(ValueError):
                 self.fetch(folder, "example.pt", "model")
-        for folder in ["../escape", "/root", "a//b", ".hidden", "metadata/models", "a\\b"]:
+        for folder in ["../escape", "/root", "a//b", ".hidden", "metadata/models", "comfyui/metadata/models", "a\\b"]:
             with self.assertRaises(ValueError):
                 self.fetch(folder, "example.txt")
         with self.assertRaises(ValueError):

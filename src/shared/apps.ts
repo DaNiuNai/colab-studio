@@ -17,7 +17,7 @@ export const appIds = Object.keys(apps) as AppId[]
 export const comfyVersionTag = /^v\d+\.\d+\.\d+$/
 export const isComfyVersion = (value: string) => value === 'latest' || comfyVersionTag.test(value)
 export const toolkitVersion = 'v0.14.8'
-export const outputPath = /^(?:output\/[a-zA-Z0-9_-]+|ai-toolkit\/output)$/
+export const outputPath = /^(?:(?:comfyui\/)?output\/[a-zA-Z0-9_-]+|ai-toolkit\/output)$/
 
 export const appDefaults = {
   comfyui: {

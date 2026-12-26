@@ -29,10 +29,11 @@ import {
   type Phase,
   type State
 } from '../../shared/types'
-import { appViews, instanceTitle } from './apps'
+import { appViews, instanceTitle, memoryLabel } from './apps'
 import { ChipArt, Device } from './components/Artwork'
 import { Clock, ErrorLine, Modal, TaskRow, formatBytes, type Props } from './components/ui'
 import { NewInstance } from './NewInstance'
+import { ExternalInstance } from './ExternalInstance'
 
 const phases: Record<Phase, string> = {
   idle: '启动失败',
@@ -48,7 +49,7 @@ const phases: Record<Phase, string> = {
   restarting: '重启中',
   stopping: '停止中'
 }
-const filters = ['全部状态', '运行中', '启动中', '需要处理', '停止中']
+const filters = ['全部状态', '运行中', '启动中', '需要处理', '停止中', '本机创建', '外部实例']
 function group(phase: Phase) {
   if (phase === 'ready') return 1
   if (phase === 'idle' || phase === 'recovery') return 3
@@ -129,24 +130,46 @@ function InstanceCard({
 }: ViewProps & { current: InstanceState }) {
   const [details, expand] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [confirm, setConfirm] = useState<'restart' | 'stop' | 'forceStop'>()
+  const [confirm, setConfirm] = useState<
+    'restart' | 'stop' | 'forceStop' | 'forget' | 'continueStart'
+  >()
   const { id, phase, session, stats, gpu, port, label } = current
   const appId = current.appId as AppId
   const { name, interruptHint } = apps[appId]
   const view = appViews[appId]
   const ready = phase === 'ready'
   const recover = phase === 'recovery'
+  const missing = recover && current.listed === false
+  const retryStop = recover && session?.stage === 'stopping'
+  const unfinished =
+    recover && !retryStop && session && (!session.mounted || session.stage === 'installing')
+  const verifying = recover && state.refreshing && current.listed === undefined
+  const continueText = session?.mounted ? '继续安装' : '继续挂载'
   const failed = phase === 'idle'
   const stopping = phase === 'stopping'
   const downloading = isDownloading(state, session)
-  const canForce = (ready || recover) && !!session
+  const canForce = (ready || recover) && !!session && !missing && !verifying
   const force = confirm === 'forceStop'
   const blocked = '请先等待此实例的下载结束或取消下载'
   const url = 'http://127.0.0.1:' + port + '/'
   const title = instanceTitle(current)
   const warning = view.warning(state.settings)
-  const canRestart = (ready || recover) && session?.mounted
-  const stopText = group(phase) === 2 && phase !== 'restarting' ? '取消启动' : '停止实例'
+  const canRestart = canForce && session?.mounted && !unfinished && !retryStop
+  const stopText = retryStop
+    ? '重试停止'
+    : group(phase) === 2 && phase !== 'restarting'
+      ? '取消启动'
+      : '停止实例'
+  function recoveryMessage() {
+    if (missing) return '账号列表中没有匹配的实例。请刷新核对，确认后可移除本地记录。'
+    if (verifying) return '正在核对账号实例。'
+    if (retryStop) return '上次停止未确认，可能仍在计费。请手动重试停止。'
+    if (unfinished)
+      return session?.mounted
+        ? '可先尝试重新连接，或在原实例上继续安装。'
+        : '请在原实例上继续挂载云盘并完成启动，或停止实例。'
+    return '原实例可能仍在计费。' + view.recoveryHint
+  }
   const formatUsage = (total?: number, free?: number) =>
     total && free !== undefined ? formatBytes(total - free) + ' / ' + formatBytes(total) : '—'
   return (
@@ -170,7 +193,7 @@ function InstanceCard({
                 }
               >
                 {group(phase) === 2 || stopping ? <LoaderCircle className="spin" /> : <i />}
-                {phases[phase]}
+                {missing ? '未找到实例' : unfinished || retryStop ? '操作中断' : phases[phase]}
               </span>
               {downloading && (
                 <span className="downloadFlag" title="正在下载">
@@ -195,9 +218,19 @@ function InstanceCard({
               打开
             </button>
           )}
-          {recover && (
+          {unfinished && !missing && (
             <button
               className="btn openInstance"
+              disabled={verifying}
+              onClick={() => setConfirm('continueStart')}
+            >
+              {continueText}
+            </button>
+          )}
+          {recover && session?.mounted && !missing && !retryStop && (
+            <button
+              className="btn openInstance"
+              disabled={verifying}
               onClick={() => run({ type: 'reconnect', instance: id })}
             >
               <RefreshCw />
@@ -215,20 +248,25 @@ function InstanceCard({
               <RotateCw />
             </button>
           )}
-          {failed ? (
-            <button className="btn" onClick={() => run({ type: 'stop', instance: id })}>
+          {failed || missing ? (
+            <button
+              className="btn"
+              disabled={missing && (state.refreshing || !!state.sessionsError)}
+              onClick={() => (missing ? setConfirm('forget') : run({ type: 'stop', instance: id }))}
+            >
               移除记录
             </button>
           ) : (
             !stopping && (
               <button
-                className="icon stopInstance"
+                className={retryStop ? 'btn stopInstance' : 'icon stopInstance'}
                 title={(downloading && canForce ? '强制停止实例' : stopText) + ' · ' + title}
                 aria-label={stopText}
-                disabled={downloading && !canForce}
+                disabled={verifying || (downloading && !canForce)}
                 onClick={() => setConfirm(downloading ? 'forceStop' : 'stop')}
               >
                 <Square />
+                {retryStop && '重试停止'}
               </button>
             )
           )}
@@ -268,7 +306,12 @@ function InstanceCard({
           {current.hasStats && <Meter title="内存" total={stats?.ram} free={stats?.ramFree} />}
         </div>
       )}
-      {recover && <p className="desc">原实例可能仍在计费。{view.recoveryHint}</p>}
+      {recover && (
+        <p className="desc">
+          {session?.stage && <>上次记录为「{phases[session.stage]}」。</>}
+          {recoveryMessage()}
+        </p>
+      )}
       {phase === 'waiting' && <p className="desc">正在等待上一台实例完成分配和云盘挂载。</p>}
       {downloading && canForce && (
         <p className="desc">
@@ -293,6 +336,12 @@ function InstanceCard({
               {name} {session?.version}
             </dd>
           </div>
+          {session?.endpoint && (
+            <div className="col-span-2">
+              <dt>实例端点</dt>
+              <dd>{session.endpoint}</dd>
+            </div>
+          )}
           <div>
             <dt>云盘项目</dt>
             <dd>
@@ -355,53 +404,90 @@ function InstanceCard({
           )}
         </div>
       )}
-      {confirm && !stopping && !failed && (
+      {(confirm === 'forget' || confirm === 'continueStart') && (
         <Modal
-          title={
-            force
-              ? '强制停止实例？'
-              : confirm === 'restart'
-                ? '重启 ' + name + '？'
-                : stopText + '？'
-          }
-          hint={interruptHint}
+          title={confirm === 'forget' ? '移除本地记录？' : continueText + '？'}
+          hint={title}
           close={() => setConfirm(undefined)}
         >
-          <div className="confirmTarget">
-            <Device gpu={gpu} />
-            <div>
-              <h3>{title}</h3>
-              <small>{id}</small>
-            </div>
-          </div>
           <div className="note">
-            <div>
-              {force
-                ? '将中断此实例的所有任务，跳过 Google Drive 同步并直接释放实例。未同步的文件可能丢失。其他实例不受影响。'
-                : confirm === 'restart'
-                  ? '保留当前实例和云盘挂载，继续计费。' + view.restartHint
-                  : '只释放所选实例，其他实例继续运行。已挂载的云盘将在释放前同步。'}
-              {confirm === 'restart' && warning && <p>{warning}</p>}
-              {downloading && !force && <p>{blocked}</p>}
-            </div>
+            {confirm === 'forget'
+              ? '只移除本地记录，不会停止云端实例。请确认原实例已释放，或已在其他入口管理。'
+              : '使用原实例继续启动，不申请新硬件。若服务已启动，继续安装可能会中断正在运行的任务。'}
           </div>
           <div className="actions">
             <button className="btn" onClick={() => setConfirm(undefined)}>
               取消
             </button>
             <button
-              className={'btn ' + (confirm === 'restart' ? 'primary' : 'dangerFill')}
-              disabled={force ? !canForce : downloading || (confirm === 'restart' && !canRestart)}
+              className={'btn ' + (confirm === 'forget' ? 'dangerFill' : 'primary')}
+              disabled={
+                confirm === 'forget'
+                  ? !missing || state.refreshing || !!state.sessionsError
+                  : !unfinished || missing
+              }
               onClick={() => {
                 void run({ type: confirm, instance: id })
                 setConfirm(undefined)
               }}
             >
-              {force ? '确认强制停止' : confirm === 'restart' ? '确认重启' : '确认停止'}
+              {confirm === 'forget' ? '确认移除' : '确认继续'}
             </button>
           </div>
         </Modal>
       )}
+      {confirm &&
+        confirm !== 'forget' &&
+        confirm !== 'continueStart' &&
+        !stopping &&
+        !failed &&
+        !missing && (
+          <Modal
+            title={
+              force
+                ? '强制停止实例？'
+                : confirm === 'restart'
+                  ? '重启 ' + name + '？'
+                  : stopText + '？'
+            }
+            hint={interruptHint}
+            close={() => setConfirm(undefined)}
+          >
+            <div className="confirmTarget">
+              <Device gpu={gpu} />
+              <div>
+                <h3>{title}</h3>
+                <small>{id}</small>
+              </div>
+            </div>
+            <div className="note">
+              <div>
+                {force
+                  ? '将中断此实例的所有任务，跳过 Google Drive 同步并直接释放实例。未同步的文件可能丢失。其他实例不受影响。'
+                  : confirm === 'restart'
+                    ? '保留当前实例和云盘挂载，继续计费。' + view.restartHint
+                    : '只释放所选实例，其他实例继续运行。已挂载的云盘将在释放前同步。'}
+                {confirm === 'restart' && warning && <p>{warning}</p>}
+                {downloading && !force && <p>{blocked}</p>}
+              </div>
+            </div>
+            <div className="actions">
+              <button className="btn" onClick={() => setConfirm(undefined)}>
+                取消
+              </button>
+              <button
+                className={'btn ' + (confirm === 'restart' ? 'primary' : 'dangerFill')}
+                disabled={force ? !canForce : downloading || (confirm === 'restart' && !canRestart)}
+                onClick={() => {
+                  void run({ type: confirm, instance: id })
+                  setConfirm(undefined)
+                }}
+              >
+                {force ? '确认强制停止' : confirm === 'restart' ? '确认重启' : '确认停止'}
+              </button>
+            </div>
+          </Modal>
+        )}
     </section>
   )
 }
@@ -412,14 +498,43 @@ export function Dashboard({ gotoDownloads, ...props }: ViewProps & { gotoDownloa
   const [filter, setFilter] = useState(0)
   const [search, setSearch] = useState('')
   const all = Object.values(s.instances)
+  const total = all.length + s.externalInstances.length
+  const active =
+    all.filter((item) => item.phase !== 'idle' && item.listed !== false).length +
+    s.externalInstances.length
+  const query = search.trim().toLowerCase()
   const filtered = all.filter(
     (item) =>
-      (!filter || group(item.phase) === filter) &&
-      [instanceTitle(item), apps[item.appId as AppId].name, item.id, item.port]
+      (!filter || filter === 5 || group(item.phase) === filter) &&
+      [
+        instanceTitle(item),
+        apps[item.appId as AppId].name,
+        item.id,
+        item.session?.endpoint,
+        item.port,
+        '本机创建'
+      ]
         .join(' ')
         .toLowerCase()
-        .includes(search.trim().toLowerCase())
+        .includes(query)
   )
+  const external = s.externalInstances.filter((item) => {
+    const status = s.stoppingExternal === item.endpoint ? 4 : s.sessionsError ? 3 : 1
+    return (
+      (!filter || filter === 6 || filter === status) &&
+      [
+        item.name || '未命名实例',
+        item.endpoint,
+        item.variant,
+        item.hardware,
+        memoryLabel(item.shape),
+        '外部实例'
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(query)
+    )
+  })
   const recent = [...s.queue]
     .reverse()
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'))
@@ -432,6 +547,21 @@ export function Dashboard({ gotoDownloads, ...props }: ViewProps & { gotoDownloa
     <>
       <Summary state={s} />
       <ErrorLine text={s.error || s.accountError} />
+      <ErrorLine
+        text={
+          s.sessionsError &&
+          s.sessionsError +
+            (s.sessionsTime ? ' 仍显示上次的列表，请点击刷新。' : ' 请点击刷新重试。')
+        }
+      />
+      {s.queue.some((task) => task.interrupted) && (
+        <div className="row panel alert">
+          <span>上次下载中断，队列已暂停。请核对云盘文件后再继续。</span>
+          <button className="btn" onClick={gotoDownloads}>
+            查看下载
+          </button>
+        </div>
+      )}
       {s.cpu && (
         <div className="row panel alert">
           <span>有未确认释放的下载实例，请检查计费。</span>
@@ -442,15 +572,15 @@ export function Dashboard({ gotoDownloads, ...props }: ViewProps & { gotoDownloa
       )}
       <div className="sectionHead overviewHead">
         <h2>实例总览</h2>
-        <span className="countBadge">{all.filter((item) => item.phase !== 'idle').length}</span>
+        <span className="countBadge">{active}</span>
         <div className="grow" />
-        {(all.length > 1 || filter > 0 || search) && (
+        {(total > 1 || s.externalInstances.length > 0 || filter > 0 || search) && (
           <div className="instanceFilters">
             <div className="search">
               <Search />
               <input
                 aria-label="搜索实例"
-                placeholder="名称、硬件或端口"
+                placeholder="名称、硬件或地址"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -482,18 +612,29 @@ export function Dashboard({ gotoDownloads, ...props }: ViewProps & { gotoDownloa
         {filtered.map((item) => (
           <InstanceCard {...props} key={item.id} current={item} />
         ))}
-        {!filtered.length && (
+        {external.map((item) => (
+          <ExternalInstance key={item.endpoint} item={item} state={s} run={run} />
+        ))}
+        {!filtered.length && !external.length && (
           <div className="instanceEmpty panel">
             <span className="blankIcon">
               <Server />
             </span>
-            <h3>{all.length ? '没有匹配的实例' : '暂无实例'}</h3>
-            {all.length ? (
+            <h3>
+              {total
+                ? '没有匹配的实例'
+                : s.sessionsError
+                  ? '未能获取账号实例'
+                  : s.refreshing
+                    ? '正在核对账号实例'
+                    : '暂无实例'}
+            </h3>
+            {total ? (
               <button className="link" onClick={reset}>
                 清除筛选
               </button>
             ) : (
-              <p>点击「新建实例」启动 ComfyUI 或 AI Toolkit。</p>
+              <p>点击「新建实例」启动应用，或点击右上角「刷新」查看账号实例。</p>
             )}
           </div>
         )}

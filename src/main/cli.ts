@@ -4,8 +4,35 @@ import { delimiter, dirname, join, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
-import type { Settings, State, Usage } from '../shared/types'
+import type { AccountInstance, Settings, State, Usage } from '../shared/types'
 import type { Store } from './storage'
+
+// "colab sessions" also lists remote assignments as [?]. "status" only lists local ones.
+export function parseSessions(output: string): AccountInstance[] {
+  const rows = new Map<string, AccountInstance>()
+  const invalid = () => Error('无法识别 Colab CLI 返回的实例列表，请检查版本后刷新。')
+  let empty = false
+  for (const raw of stripVTControlCharacters(output).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (line === '[colab] No active sessions found on server.') {
+      empty = true
+      continue
+    }
+    // Ignore update notices, but never accept a truncated or malformed assignment.
+    if (!line.includes('| Hardware:') && !line.includes('| Variant:')) continue
+    const match = line.match(
+      /^\[(.+)\] ([a-zA-Z0-9][\w.-]{0,254}) \| Hardware: ([\w.-]+) \| Shape: ([\w -]+) \| Variant: ([\w-]+)$/
+    )
+    if (!match) throw invalid()
+    const [, alias, endpoint, hardware, shape, variant] = match
+    const name = alias === '?' ? undefined : alias
+    const previous = rows.get(endpoint)
+    if (previous?.name && name && previous.name !== name) throw invalid()
+    rows.set(endpoint, { endpoint, name: name ?? previous?.name, hardware, shape, variant })
+  }
+  if ((empty && rows.size) || (!empty && !rows.size)) throw invalid()
+  return [...rows.values()]
+}
 
 export function parseUsage(output: string): Usage {
   const get = (pattern: RegExp): number => {
@@ -188,6 +215,9 @@ export class Cli {
   }
   async usage(signal?: AbortSignal): Promise<Usage> {
     return parseUsage(await this.run(['usage'], { timeout: 300000, signal }))
+  }
+  async sessions(signal?: AbortSignal): Promise<AccountInstance[]> {
+    return parseSessions(await this.run(['sessions'], { timeout: 45000, signal }))
   }
   async exec(
     name: string,

@@ -77,7 +77,7 @@ async function close(): Promise<void> {
         title: '退出 Colab Studio',
         message: '停止实例并退出？',
         detail:
-          '所有运行中的应用和下载都会中断。请先保存工作。Colab Studio 将同步云盘并释放自己创建的所有实例。',
+          '本机创建的应用和下载将中断。请先保存工作。Colab Studio 将同步云盘并释放本机创建的实例，外部实例会继续运行。',
         buttons: ['取消', '停止并退出'],
         defaultId: 0,
         cancelId: 0
@@ -117,6 +117,7 @@ async function bootstrap(): Promise<void> {
       }
     }
   )
+  studio.state.appVersion = app.getVersion()
   nativeTheme.themeSource = studio.state.settings.theme
   const main = (win = new BrowserWindow({
     width: 1150,
@@ -186,12 +187,6 @@ async function bootstrap(): Promise<void> {
     await main.loadURL(process.env.ELECTRON_RENDERER_URL)
   else await main.loadFile(join(__dirname, '../renderer/index.html'))
   void studio.refresh()
-  setInterval(() => {
-    if (!studio.state.closing && !studio.state.auth && studio.state.usage) void studio.refresh()
-  }, 90000).unref()
-  setInterval(() => {
-    if (!studio.state.closing) void studio.poll()
-  }, 6000).unref()
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else {

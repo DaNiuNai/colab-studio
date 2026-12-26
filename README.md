@@ -1,6 +1,8 @@
 # Colab Studio
 
-跨平台桌面应用，用于在 Google Colab 上运行 ComfyUI 和 [Ostris AI Toolkit](https://github.com/ostris/ai-toolkit)、查看计算单元用量，并将模型下载到 Google Drive。每个 Drive 项目可以同时运行多台 ComfyUI 和一台 AI Toolkit。ComfyUI 可选启用 Manager，AI Toolkit 可跨实例保留数据集、训练输出和任务记录。
+跨平台桌面应用，用于在 Google Colab 上运行 ComfyUI 和 [Ostris AI Toolkit](https://github.com/ostris/ai-toolkit)、查看计算单元用量，并将模型下载到 Google Drive。每个 Drive 项目可以同时运行多台 ComfyUI 和一台 AI Toolkit，数据分别存放在 `comfyui/` 和 `ai-toolkit/` 下。
+
+工作台列出整个账号的活跃实例，支持搜索、筛选和单独停止。外部实例会在退出时保留。启动、创建或停止实例时更新数据，也可手动刷新。意外退出后会核对本机记录，由用户决定如何继续。
 
 ## 下载安装包
 

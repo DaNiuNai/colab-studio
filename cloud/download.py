@@ -14,12 +14,13 @@ def validate_destination(project, folder, name, destination):
         ):
             raise ValueError("请输入相对目录和单独的文件名，不允许隐藏文件或路径跳转。")
     if destination == "file":
-        if (parts[0] if parts else name).lower() == "metadata":
-            raise ValueError("metadata 是项目索引目录，请选择其他位置。")
+        target = [part.lower() for part in [*parts, name]]
+        if target[:2] == ["comfyui", "metadata"] or target[0] == "metadata":
+            raise ValueError("请勿在模型索引目录中下载普通文件。")
         return parts
-    if parts[0].lower() in {"colabstudio", "comfy-colab", "models"}:
-        raise ValueError("请从 models 的下一级开始填写，例如 loras 或 loras/风格。")
-    return ["models", *parts]
+    if parts[0].lower() in {"colabstudio", "comfy-colab", "comfyui", "models"}:
+        raise ValueError("请从 comfyui/models 的下一级开始填写，例如 loras 或 loras/风格。")
+    return ["comfyui", "models", *parts]
 
 
 def download_on_colab(
@@ -193,9 +194,9 @@ def run_download(options, drive_root="/content/drive/MyDrive"):
         if destination == "model" and options.get("meta"):
             info["meta"] = options["meta"]
         if destination == "model" and not skipped:
-            home = Path(drive_root) / options["project"]
+            home = Path(drive_root) / options["project"] / "comfyui"
             metadata = home / "metadata" / "models"
-            if not metadata.resolve().is_relative_to(home.resolve()):
+            if home.is_symlink() or not metadata.resolve().is_relative_to(home.resolve()):
                 raise ValueError("元数据目录超出项目范围。")
             metadata.mkdir(exist_ok=True, parents=True)
             record = metadata / (hashlib.sha256(relative.encode()).hexdigest() + ".json")

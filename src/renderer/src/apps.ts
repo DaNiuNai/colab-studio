@@ -36,7 +36,8 @@ export const appViews: Record<AppId, AppView> = {
       G4: '视频生成'
     },
     recoveryHint: '可尝试重连，或在调整节点设置后重启 ComfyUI。',
-    sharingHint: '各实例共享模型、工作流和自定义节点，输出文件分目录保存。',
+    sharingHint:
+      'ComfyUI 数据保存在项目的 comfyui/ 下。各实例共享模型、工作流和节点，输出分目录保存。',
     restartHint: '重启将应用已保存的节点设置，就绪后请刷新画布。',
     warning: (settings) =>
       settings.apps.comfyui.customNodes
@@ -58,6 +59,10 @@ export const appViews: Record<AppId, AppView> = {
     restartHint: '重启后请刷新训练页面，确认任务状态。',
     warning: () => undefined
   }
+}
+
+export function memoryLabel(shape: string) {
+  return shape === 'High-RAM' ? '高内存' : shape === 'Standard' ? '标准内存' : shape
 }
 
 export function instanceTitle(info: InstanceInfo) {

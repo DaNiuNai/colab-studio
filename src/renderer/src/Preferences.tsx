@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Check, Copy, FolderOpen, KeyRound, Search, Trash2 } from 'lucide-react'
-import { hardware, type Settings } from '../../shared/types'
+import { Check, Copy, FolderOpen, KeyRound, RotateCcw, Search, Trash2 } from 'lucide-react'
+import { defaults, hardware, type Settings } from '../../shared/types'
 import { appIds, apps } from '../../shared/apps'
 import { appViews, instanceTitle } from './apps'
 import { Row, Switch, type Props } from './components/ui'
@@ -11,9 +11,10 @@ export function Preferences({ state: s, run }: Props) {
     const version = appViews[id].version
     return version && !version.valid(version.get(form))
   })
-  const [key, setKey] = useState<string | undefined>(),
-    [saved, setSaved] = useState(false),
-    [saving, setSaving] = useState(false)
+  const [key, setKey] = useState<string | undefined>()
+  const [saved, setSaved] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [resetCount, setResetCount] = useState(0)
   const field = (name: 'proxy' | 'cli' | 'driveFolder', placeholder = '') => (
     <input
       value={String(form[name])}
@@ -24,6 +25,13 @@ export function Preferences({ state: s, run }: Props) {
   function change<K extends keyof Settings>(name: K, value: Settings[K]) {
     setSaved(false)
     setForm({ ...form, [name]: value })
+  }
+  function restoreDefaults() {
+    setForm(defaults)
+    setKey(undefined)
+    setSaved(false)
+    // Reset app-local editor state, including manual ComfyUI version entry.
+    setResetCount((count) => count + 1)
   }
   async function save() {
     setSaving(true)
@@ -37,10 +45,22 @@ export function Preferences({ state: s, run }: Props) {
     <div className="prefs">
       <div className="row save">
         <h2>偏好设置</h2>
-        <button className="btn primary" disabled={saving || invalidVersion} onClick={save}>
-          <Check />
-          {saved ? '已保存' : '保存更改'}
-        </button>
+        <div className="flex items-center gap-2">
+          {form === defaults && !saved && <small role="status">已载入默认值，尚未保存</small>}
+          <button
+            className="btn"
+            disabled={saving}
+            title="仅重置表单，保留已保存的 Civitai 密钥"
+            onClick={restoreDefaults}
+          >
+            <RotateCcw />
+            恢复默认设置
+          </button>
+          <button className="btn primary" disabled={saving || invalidVersion} onClick={save}>
+            <Check />
+            {saved ? '已保存' : '保存更改'}
+          </button>
+        </div>
       </div>
       <h4>常规</h4>
       <section className="panel">
@@ -77,7 +97,9 @@ export function Preferences({ state: s, run }: Props) {
       </section>
       {appIds.map((id) => {
         const Panel = appViews[id].Preferences
-        return <Panel key={id} settings={form} change={(next) => change('apps', next)} />
+        return (
+          <Panel key={id + resetCount} settings={form} change={(next) => change('apps', next)} />
+        )
       })}
       <h4>模型下载</h4>
       <section className="panel">
@@ -146,7 +168,7 @@ export function Preferences({ state: s, run }: Props) {
         </Row>
       </section>
       <p className="hint">
-        Colab Studio 0.1.0 · 已缓存 {s.modelCount}{' '}
+        Colab Studio {s.appVersion} · 已缓存 {s.modelCount}{' '}
         条模型记录。关闭窗口时，有运行中的实例会先询问是否停止。
       </p>
     </div>

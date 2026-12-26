@@ -1,10 +1,10 @@
-def read_metadata(project):
+def read_metadata(project, drive_root="/content/drive/MyDrive"):
     import json
     from pathlib import Path
 
-    home = Path("/content/drive/MyDrive") / project
+    home = Path(drive_root) / project / "comfyui"
     directory = home / "metadata" / "models"
-    if home.is_symlink() or not directory.resolve().is_relative_to(home.resolve()):
+    if home.parent.is_symlink() or home.is_symlink() or not directory.resolve().is_relative_to(home.resolve()):
         raise ValueError("请检查元数据目录。")
     for path in directory.glob("*.json"):
         try:
@@ -31,4 +31,5 @@ def read_metadata(project):
     print("STUDIO_INDEXED", flush=True)
 
 
-read_metadata(globals()["studio_options"]["project"])
+if "studio_options" in globals():
+    read_metadata(globals()["studio_options"]["project"])

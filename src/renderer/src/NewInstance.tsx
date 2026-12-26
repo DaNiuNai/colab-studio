@@ -44,7 +44,9 @@ export function NewInstance({
     state.accountError || !Number.isFinite(state.usage?.balance) ? undefined : state.usage?.balance
   const warning = view.warning(state.settings)
   const conflict = projectConflict(state, appId)
-  const count = Object.values(state.instances).filter((row) => row.phase !== 'idle').length
+  const count =
+    Object.values(state.instances).filter((row) => row.phase !== 'idle' && row.listed !== false)
+      .length + state.externalInstances.length
 
   async function start() {
     if (pending || invalidVersion || conflict) return

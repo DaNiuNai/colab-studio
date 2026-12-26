@@ -7,6 +7,8 @@ import {
   downloadPath,
   downloadTargets,
   projectConflict,
+  isDownloading,
+  type AccountInstance,
   type Action,
   type Log,
   type ModelInfo,
@@ -66,6 +68,7 @@ export class Studio {
   private inventory: ModelInfo[]
   private consumer?: Promise<void>
   private legacyStop?: Promise<void>
+  private externalStop?: Promise<void>
   private active?: DownloadTransfer
   private logBuffer: Log[] = []
   private flushTimer?: ReturnType<typeof setTimeout>
@@ -90,6 +93,7 @@ export class Studio {
           return
         }
         this.update({ auth })
+        if (!auth && this.refreshPending) void this.refresh(true)
       },
       hooks.open
     )
@@ -110,11 +114,13 @@ export class Studio {
         t.stage = undefined
         t.lastProgress = undefined
         t.rate = 0
-        t.error = '上次下载中断，请检查后重试。'
+        t.interrupted = true
+        t.error = '上次下载中断，云端可能仍在写入。请核对云盘文件后再重试。'
       }
     this.logBuffer = store.read<Log[]>('logs/recent.json', []).slice(-400)
     this.state = {
       settings,
+      externalInstances: [],
       instances: Object.fromEntries(
         Object.entries(this.runtimes).map(([id, runtime]) => [id, runtime.state])
       ),
@@ -123,7 +129,7 @@ export class Studio {
       queue,
       logs: this.logBuffer,
       queueState: '',
-      queuePaused: queue.some((t) => t.status === 'queued'),
+      queuePaused: queue.some((t) => t.status === 'queued' || t.interrupted),
       keyMode: vault.mode,
       closing: false,
       home: store.root,
@@ -170,30 +176,79 @@ export class Studio {
     this.update({ error: text })
     this.log(area, text, 'error')
   }
-  async refresh(): Promise<void> {
-    if (this.state.closing || this.state.auth) return
-    if (this.state.refreshing) {
-      this.refreshPending = true
+  private reconcile(rows: AccountInstance[], owned: Set<string>): void {
+    const local = new Map(rows.filter((row) => row.name).map((row) => [row.name, row]))
+    let changed = false
+    for (const item of Object.values(this.state.instances)) {
+      const { session } = item
+      if (!session) continue
+      const row = local.get(item.id)
+      if (row && (!session.endpoint || row.endpoint === session.endpoint)) {
+        owned.add(item.id)
+        item.listed = true
+        if (!session.endpoint) {
+          session.endpoint = row.endpoint
+          changed = true
+        }
+      } else if (item.phase === 'recovery' || (item.phase === 'ready' && session.endpoint)) {
+        // Never take over a replacement VM, even if someone reused its CLI alias.
+        this.runtimes[item.id].markMissing()
+        owned.delete(item.id)
+      }
+    }
+    if (changed) this.persistSessions()
+    const externalInstances = rows.filter((row) => !row.name || !owned.has(row.name))
+    this.update({ externalInstances, sessionsTime: Date.now(), sessionsError: undefined })
+  }
+  async refresh(afterChange = false): Promise<void> {
+    if (this.state.closing) return
+    if (this.state.refreshing || this.state.auth || this.state.stoppingExternal) {
+      if (afterChange) this.refreshPending = true
       return
     }
+    this.refreshPending = false
+    const controller = (this.refreshController = new AbortController())
+    const { signal } = controller
+    // Retain the ownership boundary if a local stop finishes during the query.
+    const owned = new Set(
+      Object.values(this.state.instances)
+        .filter((item) => item.session)
+        .map((item) => item.id)
+    )
+    if (this.state.cpu) owned.add(this.state.cpu.name)
     this.update({ refreshing: true })
     try {
-      this.refreshController = new AbortController()
-      const usage = await this.cli.usage(this.refreshController.signal)
-      this.update({ usage, accountError: undefined })
-    } catch (e) {
-      this.update({ accountError: scrub(message(e)) })
-      this.log('系统', message(e), 'warning')
+      await Promise.all([
+        this.cli.usage(signal).then(
+          (usage) => {
+            if (!signal.aborted) this.update({ usage, accountError: undefined })
+          },
+          (e) => {
+            if (signal.aborted) return
+            this.update({ accountError: scrub(message(e)) })
+            this.log('系统', message(e), 'warning')
+          }
+        ),
+        this.cli
+          .sessions(signal)
+          .then((rows) => {
+            if (!signal.aborted) this.reconcile(rows, owned)
+          })
+          .catch((e) => {
+            if (signal.aborted) return
+            const error = '实例列表刷新失败。' + scrub(message(e))
+            this.update({ sessionsError: error })
+            this.log('实例', error, 'warning')
+          }),
+        this.poll()
+      ])
     } finally {
       this.refreshController = undefined
       this.update({ refreshing: false })
-      if (this.refreshPending) {
-        this.refreshPending = false
-        void this.refresh()
-      }
+      if (this.refreshPending) void this.refresh(true)
     }
   }
-  async poll(): Promise<void> {
+  private async poll(): Promise<void> {
     await Promise.all(Object.values(this.runtimes).map((runtime) => runtime.poll()))
   }
   private async syncIndex(session: Session): Promise<void> {
@@ -248,7 +303,9 @@ export class Studio {
     signal.throwIfAborted()
     runtime.state.phase = 'checking'
     this.update()
-    this.allocating = this.createSession(runtime, signal, settings, version)
+    this.allocating = runtime.state.session
+      ? this.mountSession(runtime, runtime.state.session, signal)
+      : this.createSession(runtime, signal, settings, version)
     try {
       return await this.allocating
     } finally {
@@ -262,8 +319,13 @@ export class Studio {
     version?: string
   ): Promise<Session> {
     if (runtime.state.session) throw Error('仍有未释放的实例。')
-    const usage = await this.cli.usage(signal)
-    this.update({ usage, accountError: undefined })
+    // Reuse the displayed balance when possible. With no usable snapshot we
+    // still need the pre-allocation check before requesting a billable VM.
+    let usage = this.state.usage
+    if (!usage || this.state.accountError || usage.balance <= 0) {
+      usage = await this.cli.usage(signal)
+      this.update({ usage, accountError: undefined })
+    }
     if (usage.balance <= 0) throw Error('计算单元余额不足，未申请实例。')
     signal.throwIfAborted()
     if (this.state.closing) throw Error('正在退出。')
@@ -275,7 +337,8 @@ export class Studio {
       since: Date.now(),
       folder: settings.driveFolder,
       ...(version !== undefined && { version }),
-      mounted: false
+      mounted: false,
+      stage: 'creating'
     }
     runtime.state.session = session
     runtime.state.phase = 'creating'
@@ -288,10 +351,25 @@ export class Studio {
     await this.cli.run(args, { timeout: 240000 })
     signal.throwIfAborted()
     if (this.state.closing) throw Error('正在退出。')
+    // Capture the assigned endpoint even if Drive authorization or setup takes a long time.
+    void this.refresh(true)
+    return this.mountSession(runtime, session, signal)
+  }
+  private async mountSession(
+    runtime: AppRuntime,
+    session: Session,
+    signal: AbortSignal
+  ): Promise<Session> {
+    const { name } = session
+    signal.throwIfAborted()
+    if (session.mounted) throw Error('此实例已挂载云盘。')
+    session.stage = 'mounting'
     runtime.state.phase = 'mounting'
+    this.persistSessions()
     this.log('实例', '正在挂载 Google Drive，请留意浏览器授权。', 'info', name)
     await this.cli.run(['drivemount', '-s', name], { timeout: 660000, signal })
     session.mounted = true
+    session.stage = 'installing'
     this.persistSessions()
     signal.throwIfAborted()
     await this.syncIndex(session)
@@ -330,7 +408,40 @@ export class Studio {
       throw Error(`未确认 ${name} 已释放，可能仍在计费。${message(e)}`, { cause: e })
     }
     this.log('实例', '已释放 ' + name, 'success', name)
-    if (!this.state.closing) void this.refresh()
+    if (!this.state.closing) void this.refresh(true)
+  }
+  private async stopExternal(endpoint: string): Promise<void> {
+    const { externalInstances, sessionsError, refreshing, stoppingExternal } = this.state
+    if (stoppingExternal || refreshing) throw Error('请等待当前操作结束。')
+    const target = externalInstances.find((row) => row.endpoint === endpoint)
+    if (!target || sessionsError) throw Error('请刷新实例列表后重新确认。')
+    // The CLI resolves local aliases before endpoints. Never let a name collision
+    // redirect this request to a different VM or accept a renderer-supplied alias.
+    if (
+      Object.hasOwn(this.runtimes, endpoint) ||
+      this.state.cpu?.name === endpoint ||
+      externalInstances.some((row) => row.name === endpoint && row.endpoint !== endpoint)
+    )
+      throw Error('此端点与其他实例名称冲突，请在 Colab 中核对。')
+    this.update({ stoppingExternal: endpoint })
+    this.log('实例', '正在停止外部实例 ' + endpoint, 'info', endpoint)
+    // External kernels may have unrelated work. Never execute our Drive cleanup in them.
+    this.externalStop = this.cli.run(['stop', '-s', target.endpoint]).then(() => {
+      this.update({ externalInstances: externalInstances.filter((row) => row !== target) })
+      this.log('实例', '已停止外部实例 ' + endpoint, 'success', endpoint)
+      this.refreshPending = true
+    })
+    try {
+      await this.externalStop
+    } catch (e) {
+      const error = '未确认外部实例已停止，请刷新列表核对。' + scrub(message(e))
+      this.log('实例', error, 'error', endpoint)
+      throw Error(error, { cause: e })
+    } finally {
+      this.externalStop = undefined
+      this.update({ stoppingExternal: undefined })
+      if (this.refreshPending) void this.refresh(true)
+    }
   }
   // Old versions could leave behind a dedicated download VM. Only allow its release.
   private async releaseCpu(): Promise<void> {
@@ -472,14 +583,16 @@ export class Studio {
     this.refreshController?.abort()
     this.active?.cancel()
     await this.consumer
-    await Promise.all(Object.values(this.runtimes).map((runtime) => runtime.stop()))
+    await this.externalStop?.catch(() => {})
+    const targets = Object.values(this.runtimes).filter((runtime) => runtime.state.listed !== false)
+    await Promise.all(targets.map((runtime) => runtime.stop()))
     try {
       await this.releaseCpu()
     } catch (e) {
       this.error(e, '下载')
     }
     this.flush()
-    if (this.busy) {
+    if (this.state.cpu || targets.some((runtime) => runtime.busy)) {
       this.update({ closing: false })
       return false
     }
@@ -538,8 +651,28 @@ export class Studio {
     switch (a.type) {
       case 'refresh':
         return this.refresh()
+      case 'stopExternal':
+        return this.stopExternal(a.endpoint)
       case 'start':
         return this.start(a)
+      case 'forget': {
+        const runtime = this.runtime(a.instance)
+        if (isDownloading(this.state, runtime.state.session))
+          throw Error('请先核对此实例的下载任务。')
+        if (
+          runtime.state.phase !== 'recovery' ||
+          runtime.state.listed !== false ||
+          this.state.sessionsError ||
+          this.state.refreshing
+        )
+          throw Error('请先刷新并核对账号实例。')
+        delete this.runtimes[a.instance]
+        delete this.state.instances[a.instance]
+        this.persistSessions()
+        this.log('实例', '已移除本地记录，未停止云端实例。', 'info', a.instance)
+        return
+      }
+      case 'continueStart':
       case 'reconnect':
       case 'restart': {
         const runtime = this.runtime(a.instance)
@@ -577,6 +710,8 @@ export class Studio {
         this.update({ queuePaused: true })
         break
       case 'resume':
+        for (const task of this.state.queue) delete task.interrupted
+        this.persistQueue()
         this.update({ queuePaused: false })
         this.pump()
         break
@@ -598,6 +733,7 @@ export class Studio {
             throw Error('原任务属于其他云盘目录，请重新添加。')
           this.downloadSession(t.instance)
           t.status = 'queued'
+          delete t.interrupted
           t.received = 0
           t.error = undefined
           this.persistQueue()
@@ -624,12 +760,22 @@ export class Studio {
         const next = result.data
         const current = this.state.settings
         if (
-          (this.busy || this.state.queue.some((t) => t.status === 'queued')) &&
+          (this.busy || this.externalStop || this.state.queue.some((t) => t.status === 'queued')) &&
           (current.driveFolder !== next.driveFolder || current.cli !== next.cli)
         )
           throw Error('请先结束所有任务和实例，再更改 CLI 路径或云盘目录。')
         if (a.key !== undefined) await this.vault.set(a.key)
         this.store.write('settings.json', next)
+        if (current.cli !== next.cli) {
+          this.refreshController?.abort()
+          this.update({
+            usage: undefined,
+            accountError: undefined,
+            externalInstances: [],
+            sessionsTime: undefined,
+            sessionsError: undefined
+          })
+        }
         if (current.driveFolder !== next.driveFolder) this.saveInventory([])
         this.update({ settings: next, keyMode: this.vault.mode })
         this.log('系统', '偏好设置已保存。', 'success')

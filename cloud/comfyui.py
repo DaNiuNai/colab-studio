@@ -148,8 +148,9 @@ def start_on_colab(
         if vram < 20:
             print("建议先试小尺寸图片或短视频。内存紧张时可换 L4、A100 或 G4。")
 
-    home = drive / project
-    if home.is_symlink():
+    project_root = drive / project
+    home = project_root / "comfyui"
+    if project_root.is_symlink() or home.is_symlink():
         raise RuntimeError("项目目录不能是符号链接。")
 
     def project_dir(*parts):
@@ -183,7 +184,7 @@ def start_on_colab(
         project_dir("models", kind)
     disk = shutil.disk_usage(base)
     print("STUDIO_DISK", disk.total, disk.free, flush=True)
-    print("STUDIO_OUTPUT", results.relative_to(home).as_posix(), flush=True)
+    print("STUDIO_OUTPUT", results.relative_to(project_root).as_posix(), flush=True)
     print("模型目录", models)
     print("本次输出", results)
 

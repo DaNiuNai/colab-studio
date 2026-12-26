@@ -10,7 +10,7 @@ import {
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { hardware, defaults, type Session, type Settings } from '../shared/types'
+import { hardware, defaults, sessionStages, type Session, type Settings } from '../shared/types'
 import { appIds, outputPath } from '../shared/apps'
 import { appSchemas, type Application } from './apps'
 
@@ -32,13 +32,15 @@ export function checkPath(
   const dirs = destination === 'file' && !folder ? [] : folder.split('/')
   if (!dirs.every(part) || !part(name))
     throw Error('请输入相对目录和独立文件名，不要包含隐藏路径或 ..。')
-  if (destination === 'file' && (dirs[0] || name).toLowerCase() === 'metadata')
-    throw Error('metadata 是项目索引目录，请选择其他位置。')
+  if (destination === 'file' && /^(?:comfyui\/)?metadata(?:\/|$)/i.test([...dirs, name].join('/')))
+    throw Error('请勿在模型索引目录中下载普通文件。')
   if (
     destination === 'model' &&
-    ['models', defaults.driveFolder.toLowerCase(), 'comfy-colab'].includes(dirs[0].toLowerCase())
+    ['models', 'comfyui', defaults.driveFolder.toLowerCase(), 'comfy-colab'].includes(
+      dirs[0].toLowerCase()
+    )
   )
-    throw Error('请输入 models 下的相对目录和独立文件名，不要包含 models/、隐藏路径或 ..。')
+    throw Error('请从 comfyui/models 的下一级开始填写，例如 loras 或 loras/风格。')
 }
 export const configSchema = z.object({
   theme: z.enum(['light', 'dark', 'system']),
@@ -90,6 +92,11 @@ const sessionSchema = z.object({
   since: z.number(),
   folder: z.string().refine(part),
   mounted: z.boolean(),
+  stage: z.enum(sessionStages).optional(),
+  endpoint: z
+    .string()
+    .regex(/^[a-zA-Z0-9][\w.-]{0,254}$/)
+    .optional(),
   output: z.string().regex(outputPath).optional()
 })
 const sessionsSchema = z.object({

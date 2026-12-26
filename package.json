@@ -1,6 +1,6 @@
 {
   "name": "colab-studio",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Desktop manager for running ComfyUI and AI Toolkit on Google Colab",
   "main": "./out/main/index.js",
   "author": "Colab Studio",

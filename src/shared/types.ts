@@ -33,25 +33,25 @@ export const defaults = {
   defaultFolder: 'checkpoints'
 }
 export type Settings = typeof defaults
-export type Phase =
-  | 'idle'
-  | 'waiting'
-  | 'checking'
-  | 'creating'
-  | 'mounting'
-  | 'installing'
-  | 'starting'
-  | 'restarting'
-  | 'connecting'
-  | 'ready'
-  | 'stopping'
-  | 'recovery'
 export type Usage = { balance: number; rate: number; active: number; time: number }
+export const sessionStages = [
+  'creating',
+  'mounting',
+  'installing',
+  'starting',
+  'connecting',
+  'ready',
+  'restarting',
+  'stopping'
+] as const
+export type Phase = (typeof sessionStages)[number] | 'idle' | 'waiting' | 'checking' | 'recovery'
 export type Session = RuntimeHardware & {
   name: string
   since: number
   folder: string
   mounted: boolean
+  stage?: (typeof sessionStages)[number]
+  endpoint?: string
   version?: string
   output?: string
 }
@@ -91,7 +91,7 @@ export type Selection = {
   sha?: string
 }
 export function downloadPath(item: Pick<Selection, 'destination' | 'folder' | 'name'>): string {
-  return [item.destination === 'file' ? '' : 'models', item.folder, item.name]
+  return [item.destination === 'file' ? '' : 'comfyui/models', item.folder, item.name]
     .filter(Boolean)
     .join('/')
 }
@@ -117,6 +117,7 @@ export const downloadStages = {
   cancelling: '正在取消'
 }
 export type Task = Selection & {
+  interrupted?: boolean
   instance?: string
   meta?: ModelMeta
   id: string
@@ -160,14 +161,28 @@ export type InstanceState = InstanceInfo & {
   phase: Phase
   hasStats: boolean
   session?: Session
+  listed?: boolean
   port?: number
   stats?: Resources
   error?: string
   warning?: string
 }
+// A server assignment need not have a local CLI name or a supported Studio app.
+export type AccountInstance = {
+  endpoint: string
+  name?: string
+  hardware: string
+  variant: string
+  shape: string
+}
 export type State = {
+  appVersion?: string
   settings: Settings
   instances: Record<string, InstanceState>
+  externalInstances: AccountInstance[]
+  stoppingExternal?: string
+  sessionsTime?: number
+  sessionsError?: string
   usage?: Usage
   refreshing: boolean
   accountError?: string
@@ -218,7 +233,11 @@ export type Action =
       label?: string
       version?: string
     })
-  | { type: 'stop' | 'forceStop' | 'open' | 'reconnect' | 'restart'; instance: string }
+  | {
+      type: 'stop' | 'forceStop' | 'open' | 'reconnect' | 'restart' | 'continueStart' | 'forget'
+      instance: string
+    }
+  | { type: 'stopExternal'; endpoint: string }
   | {
       type:
         | 'refresh'

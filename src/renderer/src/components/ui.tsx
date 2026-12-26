@@ -199,7 +199,7 @@ export function TaskRow({
         <div className="taskMeta">
           <Folder size={12} />
           <span className="truncate" title={t.project + '/' + downloadPath(t)}>
-            {t.destination === 'file' ? t.folder || '项目根目录' : 'models/' + t.folder}
+            {downloadPath({ ...t, name: '' }) || '项目根目录'}
           </span>
           <span>·</span>
           <span>{t.source}</span>

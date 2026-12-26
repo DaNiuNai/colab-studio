@@ -68,7 +68,10 @@ function App() {
   }
   const instances = Object.values(s.instances)
   const mounting = instances.find((item) => item.phase === 'mounting')
-  const live = instances.filter((item) => item.phase === 'ready' || item.phase === 'recovery')
+  const live = instances.filter(
+    (item) => item.phase === 'ready' || (item.phase === 'recovery' && item.listed !== false)
+  )
+  const activeCount = live.length + s.externalInstances.length
   const count = s.queue.filter((t) => ['running', 'queued'].includes(t.status)).length
   const mac = window.studio.platform === 'darwin'
   const status = s.accountError
@@ -92,7 +95,7 @@ function App() {
       >
         <Icon />
         <span>{pages[i]}</span>
-        {i === 0 && live.length > 0 && <b>{live.length}</b>}
+        {i === 0 && activeCount > 0 && <b>{activeCount}</b>}
         {i === 1 && !!count && <b>{count}</b>}
       </button>
     )
@@ -155,18 +158,22 @@ function App() {
           <span className="vert" />
           <h1>{pages[page]}</h1>
           <div className="grow" />
-          {s.usage && (
+          {(s.sessionsTime || s.usage) && (
             <small className="sync">
-              更新于 {new Date(s.usage.time).toLocaleTimeString('zh-CN', { hour12: false })}
+              更新于{' '}
+              {new Date(s.sessionsTime ?? s.usage!.time).toLocaleTimeString('zh-CN', {
+                hour12: false
+              })}
             </small>
           )}
           <button
-            className="icon"
-            title="刷新用量"
-            disabled={s.refreshing || s.closing}
+            className="btn compact"
+            title="刷新实例、用量和资源"
+            disabled={s.refreshing || s.closing || !!s.stoppingExternal || !!s.auth}
             onClick={() => run({ type: 'refresh' })}
           >
             <RefreshCw className={s.refreshing ? 'spin' : ''} />
+            {s.refreshing ? '刷新中' : '刷新'}
           </button>
           {page !== 1 && (
             <button className="btn compact" onClick={() => add()}>

@@ -42,6 +42,12 @@ export class AppRuntime {
     Object.assign(this.state, change)
     this.studio.update()
   }
+  private checkpoint(stage: NonNullable<Session['stage']>): void {
+    const session = this.state.session
+    if (!session || session.stage === stage) return
+    session.stage = stage
+    this.studio.persistSessions()
+  }
   private log(text: string, level: Log['level'] = 'info'): void {
     this.studio.log(this.app.name, text, level, this.state.id)
   }
@@ -52,6 +58,10 @@ export class AppRuntime {
   }
   get busy(): boolean {
     return !!(this.state.session || this.launch || this.stopping)
+  }
+  markMissing(): void {
+    if (this.state.phase === 'ready') this.tunnel.close()
+    this.update({ listed: false, phase: 'recovery', port: undefined, stats: undefined })
   }
   async poll(): Promise<void> {
     const { port, session } = this.state
@@ -72,6 +82,7 @@ export class AppRuntime {
     const { session } = this.state
     if (!session) return
     this.tunnel.close()
+    this.checkpoint('stopping')
     this.update({ phase: 'stopping', port: undefined, stats: undefined, warning: undefined })
     try {
       await this.studio.release(session, force)
@@ -94,9 +105,8 @@ export class AppRuntime {
     const port = await this.tunnel.connect(session.name, preferred, signal)
     signal.throwIfAborted()
     this.update({ phase: 'ready', port, error: undefined })
+    this.checkpoint('ready')
     this.log('已就绪，本地端口 ' + port, 'success')
-    void this.poll()
-    void this.studio.refresh()
     if (autoOpen) this.open()
   }
   open(): void {
@@ -105,14 +115,25 @@ export class AppRuntime {
   }
   start(
     autoOpen: boolean,
-    mode: 'start' | 'reconnect' | 'restart',
+    mode: 'start' | 'reconnect' | 'restart' | 'continueStart',
     requestedVersion?: string
   ): void {
-    const restart = mode === 'restart'
     const { session: existing } = this.state
+    const continuing = mode === 'continueStart'
+    const restart = mode === 'restart' || (continuing && !!existing?.mounted)
     if (this.launch || this.stopping || this.studio.state.closing)
       throw Error('请等待当前操作结束。')
     if (mode === 'start' ? existing : !existing) throw Error('请先核对已有实例。')
+    if (this.state.listed === false) throw Error('账号中未找到原实例，请刷新核对。')
+    if (
+      continuing &&
+      (this.state.phase !== 'recovery' ||
+        !existing ||
+        existing.stage === 'stopping' ||
+        (existing.mounted && existing.stage !== 'installing'))
+    )
+      throw Error('当前实例没有待继续的挂载或安装。')
+    if (mode === 'reconnect' && !existing?.mounted) throw Error('请先继续挂载云盘。')
     if (restart && isDownloading(this.studio.state, existing))
       throw Error('此实例正在下载，请等待任务结束或取消下载。')
     if (mode === 'reconnect' && this.state.phase !== 'recovery') throw Error('无需重新连接。')
@@ -129,13 +150,16 @@ export class AppRuntime {
     }
     if (restart) {
       this.update({ phase: 'restarting', port: undefined, stats: undefined, error: undefined })
+      if (!continuing) this.checkpoint('restarting')
       this.tunnel.close()
       this.log('正在原实例重启 ' + name + '，保留云盘挂载。')
     } else this.update({ phase: 'checking', error: undefined })
     this.launch = (async () => {
       try {
         if (mode === 'reconnect') {
+          if (existing?.stage !== 'installing') this.checkpoint('connecting')
           await this.connect(existing!, signal, autoOpen)
+          void this.poll()
           return
         }
         let version =
@@ -151,7 +175,9 @@ export class AppRuntime {
           existing.version = version
           this.studio.persistSessions()
         }
-        const current = existing ?? (await this.studio.allocate(this, signal, settings, version))
+        const current = existing?.mounted
+          ? existing
+          : await this.studio.allocate(this, signal, settings, version)
         signal.throwIfAborted()
         if (!restart) this.update({ phase: 'installing' })
         this.log('正在准备运行环境。')
@@ -162,6 +188,7 @@ export class AppRuntime {
           {
             signal,
             onLine: (line) => {
+              if (signal.aborted) return
               const warning = this.app.warning?.(line)
               const output = line.match(/^STUDIO_OUTPUT (.+)$/)?.[1]
               if (line.startsWith('STUDIO_DISK ')) {
@@ -173,14 +200,17 @@ export class AppRuntime {
               } else if (warning) {
                 this.update({ warning: scrub(warning) })
                 this.log(warning, 'warning')
-              } else if (line.includes('STUDIO_STARTING')) {
+              } else if (line === 'STUDIO_STARTING') {
                 if (!restart) this.update({ phase: 'starting' })
+                this.checkpoint('starting')
               } else if (!line.startsWith('STUDIO_')) this.log(line)
             }
           }
         )
         if (!output.includes('STUDIO_READY')) throw Error('未确认云端服务启动成功。')
+        this.checkpoint('connecting')
         await this.connect(current, signal, autoOpen, preferred)
+        void this.poll()
       } catch (e) {
         if (!signal.aborted) this.error(e)
         // A failed restart or reconnect must keep the original VM available.
@@ -201,6 +231,7 @@ export class AppRuntime {
   }
   async stop(force = false): Promise<void> {
     if (this.stopping) return this.stopping
+    if (this.state.listed === false) throw Error('账号中未找到原实例，请刷新核对。')
     if (
       force &&
       (!this.state.session || this.launch || !['ready', 'recovery'].includes(this.state.phase))
@@ -209,6 +240,7 @@ export class AppRuntime {
     if (!force && isDownloading(this.studio.state, this.state.session))
       throw Error('此实例正在下载，请等待任务结束或取消下载。')
     if (this.launch) {
+      this.checkpoint('stopping')
       this.controller?.abort()
       await this.launch
       return

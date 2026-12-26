@@ -100,7 +100,7 @@ export function ComfyPreferences({
       <section className="panel">
         <Row
           label="启用自定义节点"
-          hint="扩展保存在云盘项目的 custom_nodes 目录。第三方代码可以访问整个已挂载的 Drive，请只安装可信扩展。"
+          hint="扩展保存在云盘项目的 comfyui/custom_nodes 目录。第三方代码可以访问整个已挂载的 Drive，请只安装可信扩展。"
         >
           <Switch
             label="启用自定义节点"
