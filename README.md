@@ -25,7 +25,9 @@ pnpm dev
 
 ## 发布版本
 
-推送 `v0.1.0` 这样的版本标签，或在 [Actions → 发布安装包](https://github.com/DaNiuNai/colab-studio/actions/workflows/release.yml) 中选择分支并填写版本标签。工作流使用标签中的版本号打包，三端都成功后统一发布到 GitHub Releases。手动运行时会为所选提交创建缺少的标签，已有标签必须指向该提交。带预发布后缀的标签（如 `v0.2.0-beta.1`）会发布为预发布版。
+推送 `v0.1.0` 这样的版本标签，或在 [Actions → 发布安装包](https://github.com/DaNiuNai/colab-studio/actions/workflows/release.yml) 中选择分支并填写版本标签。手动运行时会为所选提交创建缺少的标签，已有标签必须指向该提交。带预发布后缀的标签（如 `v0.2.0-beta.1`）会发布为预发布版。
+
+各平台使用标签中的版本号独立打包。首个成功的平台创建 GitHub Release，其他平台完成后向同一版本追加安装包。某个平台排队或失败不会阻塞其他平台发布。
 
 ## 测试
 
