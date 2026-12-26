@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -105,7 +106,9 @@ class ToolkitTest(unittest.TestCase):
         self.assertIn("STUDIO_OUTPUT ai-toolkit/output", self.log.getvalue())
         self.assertIn("STUDIO_READY", self.log.getvalue())
         commands = [c.args[0] for c in self.run.call_args_list]
-        self.assertIn([sys.executable, "-m", "manager", "install"], commands)
+        self.assertIn(
+            [sys.executable, "-c", self.kernel["TOOLKIT_INSTALL"], "L4"], commands
+        )
         self.assertIn(["npm", "run", "build"], commands)
         worker, web = self.popen.call_args_list
         self.assertEqual(worker.args[0], ["node", "dist/cron/worker.js"])
@@ -155,6 +158,71 @@ class ToolkitTest(unittest.TestCase):
         self.assertTrue((self.data / "output" / "step.safetensors").exists())
         self.assertTrue((self.data / "datasets" / "人物").exists())
         self.stop()
+
+    def test_optional_natten_index_is_not_used_for_required_dependencies(self):
+        self.launch(gpu="T4")
+        manager = MagicMock()
+        manager.spec.NATTEN_FIND_LINKS = "https://whl.natten.org"
+        manager.spec.NATTEN_VERSION = "0.21.7"
+        plan = manager.spec.build_spec.return_value
+        plan.python_version = "3.12"
+        plan.find_links = ["other-source", manager.spec.NATTEN_FIND_LINKS]
+        plan.optional_packages = [
+            "flash-linear-attention",
+            "natten==0.21.7+torch2130cu130",
+        ]
+        args = next(
+            call.args[0]
+            for call in self.run.call_args_list
+            if call.args[0][0] == sys.executable
+        )
+        with (
+            patch.dict(sys.modules, manager=manager),
+            patch.object(sys, "argv", ["-c", args[-1]]),
+            patch("platform.machine", return_value="x86_64"),
+        ):
+            exec(args[2], {})  # noqa: S102 - execute the actual manager adapter against a fake plan
+        manager.spec.build_spec.assert_called_once_with(
+            manager.detect.detect.return_value, allow_cpu=False
+        )
+        manager.env.sync.assert_called_once_with(
+            plan, manager.detect.detect.return_value
+        )
+        self.assertEqual(plan.find_links, ["other-source"])
+        self.assertEqual(
+            plan.optional_packages,
+            [
+                "flash-linear-attention",
+                (
+                    "https://github.com/SHI-Labs/NATTEN/releases/download/v0.21.7/"
+                    "natten-0.21.7%2Btorch2130cu130-cp312-cp312-linux_x86_64.whl"
+                ),
+            ],
+        )
+        self.stop()
+
+    def test_setup_failure_surfaces_installer_output_instead_of_subprocess_traceback(
+        self,
+    ):
+        def fail(args, **kwargs):
+            if args[0] == sys.executable:
+                self.assertEqual(kwargs["stdout"], subprocess.PIPE)
+                self.assertEqual(kwargs["stderr"], subprocess.STDOUT)
+                raise subprocess.CalledProcessError(
+                    1,
+                    args,
+                    output="error: Failed to fetch package index\n  cause: HTTP 404 Not Found\n[x] Command failed (2): uv pip install ...\n",
+                )
+            self.install(args, **kwargs)
+
+        self.run.side_effect = fail
+        with self.assertRaisesRegex(RuntimeError, "安装依赖失败.*HTTP 404") as caught:
+            self.launch()
+        self.assertNotIn("Command failed", str(caught.exception))
+        self.assertIn("Failed to fetch package index", self.log.getvalue())
+        self.assertFalse((self.root / ".studio-built").exists())
+        self.assertFalse(self.history.exists())
+        self.popen.assert_not_called()
 
     def test_corrupt_history_is_never_replaced_even_on_restart(self):
         self.history.parent.mkdir(parents=True)
@@ -225,7 +293,7 @@ class ToolkitTest(unittest.TestCase):
         self.probe.connect_ex.return_value = 1
         self.launch(gpu="CPU")
         self.assertIn(
-            [sys.executable, "-m", "manager", "install", "--cpu"],
+            [sys.executable, "-c", self.kernel["TOOLKIT_INSTALL"], "CPU"],
             [c.args[0] for c in self.run.call_args_list],
         )
         self.stop()

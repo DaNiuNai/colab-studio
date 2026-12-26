@@ -13,6 +13,29 @@ from contextlib import closing
 from pathlib import Path
 
 TOOLKIT_COMMIT = "06b9f3fe6e3544450b5525de241e5fa0cd037927"
+# Run the pinned manager in its own interpreter. Its Linux plan otherwise passes
+# NATTEN's index to every uv install, even when installing mandatory packages.
+# Keep the matching upstream wheel in the manager's optional, import-checked phase.
+TOOLKIT_INSTALL = """
+import platform
+import sys
+from manager import detect, env, spec
+
+hardware = detect.detect()
+plan = spec.build_spec(hardware, allow_cpu=sys.argv[1] == "CPU")
+if spec.NATTEN_FIND_LINKS in plan.find_links:
+    plan.find_links.remove(spec.NATTEN_FIND_LINKS)
+    for i, pin in enumerate(plan.optional_packages):
+        if pin.startswith("natten=="):
+            version = pin.removeprefix("natten==").replace("+", "%2B")
+            abi = "cp" + plan.python_version.replace(".", "")
+            plan.optional_packages[i] = (
+                f"https://github.com/SHI-Labs/NATTEN/releases/download/v{spec.NATTEN_VERSION}/"
+                f"natten-{version}-{abi}-{abi}-linux_{platform.machine()}.whl"
+            )
+env.sync(plan, hardware)
+"""
+
 # Only copy job history. Settings can contain HF_TOKEN and live PIDs belong to one VM.
 JOB_FIELDS = (
     "id",
@@ -149,6 +172,32 @@ class ToolkitWorkspace:
         self.last_saved = data
 
 
+def run_setup(stage, args, cwd, env=None):
+    # Jupyter doesn't reliably forward a subprocess's inherited stdout/stderr.
+    try:
+        subprocess.run(
+            args,
+            cwd=cwd,
+            env=env,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except subprocess.CalledProcessError as exc:
+        lines = [
+            line.strip() for line in (exc.stdout or "").splitlines() if line.strip()
+        ]
+        for line in lines[-30:]:
+            print(f"[{stage}] {line}", flush=True)
+        # The manager ends with a command dump. Keep the underlying error on
+        # the final exception line as the desktop CLI only retains its tail.
+        causes = [line for line in lines if not line.startswith("[x] Command failed")]
+        detail = " ".join(causes[-3:])[-340:] or f"退出码 {exc.returncode}"
+        raise RuntimeError(f"AI Toolkit {stage}失败。{detail}") from None
+
+
 def prepare_toolkit(root, gpu):
     if not root.exists():
         print("正在获取 AI Toolkit v0.14.8。", flush=True)
@@ -175,10 +224,7 @@ def prepare_toolkit(root, gpu):
             "正在为 Colab 安装训练环境和 Web UI 依赖，首次启动需要一些时间。",
             flush=True,
         )
-        args = [sys.executable, "-m", "manager", "install"]
-        if gpu == "CPU":
-            args.append("--cpu")
-        subprocess.run(args, cwd=root, check=True)
+        run_setup("安装依赖", [sys.executable, "-c", TOOLKIT_INSTALL, gpu], root)
     # Reuse the manager's Python, Node and FFmpeg paths without modifying the kernel environment.
     env = json.loads(
         subprocess.check_output(
@@ -193,8 +239,8 @@ def prepare_toolkit(root, gpu):
     env["NEXT_TELEMETRY_DISABLED"] = "1"
     if not stamp.exists():
         print("正在构建训练页面。", flush=True)
-        for script in ("update_db", "build"):
-            subprocess.run(["npm", "run", script], cwd=root / "ui", env=env, check=True)
+        for script, stage in (("update_db", "初始化数据库"), ("build", "构建训练页面")):
+            run_setup(stage, ["npm", "run", script], root / "ui", env)
         stamp.touch()
     return env
 
