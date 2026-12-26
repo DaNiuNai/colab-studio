@@ -631,6 +631,39 @@ header .sync {
   margin-top: 7px;
   font-weight: 400;
 }
+.hwBalance,
+.hwCost {
+  color: var(--sub);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.hwBalance {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hwBalance .lucide {
+  width: 15px;
+  height: 15px;
+}
+.hwCost {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  border-top: 1px solid var(--line);
+  margin-top: 11px;
+  padding-top: 9px;
+  text-align: left;
+  font-weight: 400;
+}
+.hwCost strong {
+  font-size: 15px;
+  font-weight: 620;
+  color: var(--text);
+}
+.selected .hwCost strong {
+  color: var(--accent);
+}
 .inlineInfo,
 .hint {
   display: flex;
@@ -1398,9 +1431,39 @@ select {
   .overviewHead {
     margin: 20px 0 12px;
   }
-  .hardwareCard {
-    padding-top: 15px;
-    padding-bottom: 14px;
+  .modal:has(.instanceForm) {
+    padding-block: 14px;
+  }
+  .modal:has(.instanceForm) .desc {
+    margin-bottom: 0;
+  }
+  .instanceForm .field {
+    margin-top: 9px;
+  }
+  .hardwareHeader {
+    margin: 12px 0 8px;
+  }
+  .instanceForm .hardwareCard {
+    padding-block: 10px;
+  }
+  .hwName,
+  .hwDesc {
+    margin-top: 3px;
+  }
+  .hwCost {
+    margin-top: 6px;
+    padding-top: 5px;
+  }
+  .instanceOptions,
+  .instanceForm + .actions {
+    margin-top: 11px;
+  }
+  .instanceForm .note {
+    margin-top: 10px;
+    padding-block: 7px;
+  }
+  .instanceForm .note p + p {
+    margin-top: 1px;
   }
   .blank {
     padding: 17px 20px;

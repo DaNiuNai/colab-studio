@@ -11,17 +11,19 @@ mkdirSync(tmp, { recursive: true })
 for (const file of ['downloads', 'sessions', 'models'])
   rmSync(join(root, file + '.json'), { force: true })
 const mock = (name, code) => writeFileSync(join(tmp, name), code)
-mock(
-  'usage',
-  `const profile = process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME
+const mockUsage = (balance) =>
+  mock(
+    'usage',
+    `const profile = process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME
 if (profile !== ${JSON.stringify(home)}) {
   console.log('Enter the authorization code: ')
   process.exit(1)
 }
 const data=JSON.parse(require('fs').readFileSync('../sessions.json', 'utf8'))
 const count=data.instances?.length || (data.canvas ? 1 : 0)
-console.log('Current balance: 123.45 compute units\\nUsage rate: '+(count*2.3).toFixed(2)+'/hr\\nActive assignments: '+count)`
-)
+console.log('Current balance: ${balance} compute units\\nUsage rate: '+(count*2.3).toFixed(2)+'/hr\\nActive assignments: '+count)`
+  )
+mockUsage(123.45)
 mock('status', "console.log('Running')")
 mock('new', `console.log('Created mock runtime')`)
 mock(
@@ -155,6 +157,16 @@ try {
   assert.equal(await page.getByPlaceholder('一次性授权码').count(), 0)
   await shot('home')
   await click('新建实例')
+  const checkCost = async (gpu, rate, time) => {
+    const card = page.getByRole('radio').filter({ has: page.getByText(gpu, { exact: true }) })
+    assert.deepEqual(await card.locator('.hwCost > span').allTextContents(), [rate + ' CU/h', time])
+  }
+  await wait('余额 123.45 CU')
+  await checkCost('CPU', '0.07', '约 1763.6 小时')
+  await checkCost('T4', '1.32', '约 93.5 小时')
+  await checkCost('L4', '2.73', '约 45.2 小时')
+  await checkCost('A100', '9.59', '约 12.9 小时')
+  await checkCost('G4', '12.35', '约 10.0 小时')
   assert.equal(await version.inputValue(), 'latest')
   await version.selectOption('manual')
   await customVersion.fill('v0.4')
@@ -167,15 +179,39 @@ try {
   assert.equal(await highMem.isChecked(), false)
   await highMem.click()
   await wait('确认启动 CPU 高内存实例')
+  await checkCost('CPU', '0.24', '约 514.4 小时')
+  await checkCost('T4', '2.17', '约 56.9 小时')
+  await checkCost('A100', '13.10', '约 9.4 小时')
+  await checkCost('L4', '2.73', '约 45.2 小时')
+  await checkCost('G4', '12.35', '约 10.0 小时')
   await click('G4')
   assert(await highMem.isDisabled())
   assert.equal(await highMem.isChecked(), false)
   await wait('确认启动 G4 实例')
+  await checkCost('T4', '1.32', '约 93.5 小时')
   assert.equal(await page.getByRole('combobox', { name: '选择应用' }).inputValue(), 'comfyui')
   await shot('create')
   await click('T4')
   await click('高内存')
   await wait('确认启动 T4 高内存实例')
+  await checkCost('T4', '2.17', '约 56.9 小时')
+  await highMem.click()
+  await checkCost('T4', '1.32', '约 93.5 小时')
+  const refreshBalance = async (balance) => {
+    mockUsage(balance)
+    await page.evaluate(() => window.studio.invoke({ type: 'refresh' }))
+    await wait(typeof balance === 'number' ? `余额 ${balance.toFixed(2)} CU` : '余额暂不可用')
+  }
+  await refreshBalance(0.66)
+  await checkCost('T4', '1.32', '约 30 分钟')
+  await refreshBalance(0.01)
+  await checkCost('L4', '2.73', '不足 1 分钟')
+  await refreshBalance(0)
+  await checkCost('CPU', '0.07', '可用 0 小时')
+  await refreshBalance('unavailable')
+  await checkCost('T4', '1.32', '时长未知')
+  await refreshBalance(123.45)
+  await checkCost('T4', '1.32', '约 93.5 小时')
   await click('取消')
   await click('下载管理')
   await wait('去工作台')
@@ -218,6 +254,8 @@ try {
     if (useHighMem) {
       await click('A100')
       await highMem.click()
+      // Keep single-instance estimates even when another session is running.
+      await checkCost('A100', '13.10', '约 9.4 小时')
       await shot('high-memory')
       await click('确认启动 A100 高内存实例')
     } else await click('确认启动 L4 实例')
@@ -343,6 +381,15 @@ try {
   await shot('dark')
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 655))
   await shot('compact')
+  await click('新建实例')
+  await wait('余额 123.45 CU')
+  await shot('create-compact')
+  assert(
+    await page
+      .getByRole('radio')
+      .evaluateAll((cards) => cards.every((card) => card.scrollWidth <= card.clientWidth + 1))
+  )
+  await click('取消')
   assert(
     await page.evaluate(() => {
       const elements = document.querySelectorAll('.instanceCard, .overviewHead, .scroll')
