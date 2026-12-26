@@ -9,6 +9,7 @@ import { catalog, parseSource, Models } from '../src/main/models'
 import { Store, checkPath } from '../src/main/storage'
 import { Cli, parseUsage, scrub } from '../src/main/cli'
 import { applications, type Application } from '../src/main/apps'
+import { listComfyVersions } from '../src/main/comfyVersions'
 import { Studio } from '../src/main/studio'
 import { Tunnel } from '../src/main/tunnel'
 import type { Action, Selection } from '../src/shared/types'
@@ -189,6 +190,127 @@ function app(
     action({ type: 'enqueue', instance, selection: { ...sample, name } })
   return { studio, store, calls, tasks, launches, action, enqueue }
 }
+const stable = (tag_name: string) => ({ tag_name, draft: false, prerelease: false })
+
+test('ComfyUI picker retries failures, shares requests and lists only unique stable tags', async (t) => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, 'https://api.github.com/repos/Comfy-Org/ComfyUI/releases?per_page=100')
+    if (++calls === 1) return new Response(null, { status: 403 })
+    return Response.json([
+      null,
+      stable('nightly'),
+      stable('../unsafe'),
+      { ...stable('v1.1.0'), draft: true },
+      { ...stable('v1.0.1'), prerelease: true },
+      stable('v1.0.0'),
+      stable('v1.0.0'),
+      stable('v0.49.0')
+    ])
+  })
+  await assert.rejects(listComfyVersions(), /GitHub/)
+  const expected = ['v1.0.0', 'v0.49.0']
+  assert.deepEqual(await Promise.all([listComfyVersions(), listComfyVersions()]), [
+    expected,
+    expected
+  ])
+  assert.deepEqual(await listComfyVersions(), expected)
+  assert.equal(calls, 2)
+})
+
+test('latest is resolved per allocation, overrides are local and restored sessions stay pinned', async (t) => {
+  const { studio, store, action, launches } = app(t)
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, 'https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest')
+    return Response.json(stable('v1.0.' + ++calls))
+  })
+  const settings = studio.state.settings
+  await action({
+    type: 'settings',
+    settings: { ...settings, apps: { comfyui: { ...settings.apps.comfyui, version: 'latest' } } }
+  })
+  const start = { type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false } as const
+  for (const version of [undefined, 'v0.48.0', 'latest']) {
+    await action({ ...start, version })
+    const row = latest(studio)
+    await until(() => row.phase === 'ready' || !!row.error)
+    assert.equal(row.error, undefined, JSON.stringify(studio.state.logs))
+  }
+  assert.equal(store.settings().apps.comfyui.version, 'latest')
+  assert.equal(studio.state.settings.apps.comfyui.version, 'latest')
+  const expected = ['v1.0.1', 'v0.48.0', 'v1.0.2']
+  assert.deepEqual(
+    launches.map((launch) => launch.version),
+    expected
+  )
+  assert.deepEqual(
+    store.sessions(applications).owned.map(({ session }) => session.version),
+    expected
+  )
+  const snapshot = store.read('sessions.json', {})
+  await studio.shutdown()
+  const restored = app(t, applications, (s) => s.write('sessions.json', snapshot))
+  const row = latest(restored.studio)
+  await restored.action({ type: 'restart', instance: row.id })
+  await until(() => row.phase === 'ready')
+  assert.equal(restored.launches[0].version, 'v1.0.2')
+  assert.equal(calls, 2)
+  await restored.studio.shutdown()
+})
+
+test('invalid or unavailable ComfyUI versions never allocate a VM', async (t) => {
+  const { studio, action, calls } = app(t)
+  const start = { type: 'start', appId: 'comfyui', gpu: 'L4', autoOpen: false } as const
+  for (const version of ['', 'main', '../v1.0.0', 'v1.0', 'v1.0.0-rc1'])
+    await assert.rejects(action({ ...start, version }), /版本/)
+  assert.deepEqual(studio.state.instances, {})
+  let response: Response
+  t.mock.method(globalThis, 'fetch', async () => response)
+  for (response of [
+    new Response(null, { status: 429 }),
+    Response.json({ ...stable('v1.0.0'), prerelease: true }),
+    Response.json(stable('../bad'))
+  ]) {
+    await action({ ...start, version: 'latest' })
+    const row = latest(studio)
+    await until(() => row.phase === 'idle')
+    assert.match(row.error!, /版本/)
+    assert.equal(row.session, undefined)
+    await action({ type: 'stop', instance: row.id })
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('latest retries a transient failure and respects cancellation before allocation', async (t) => {
+  const { studio, action, calls } = app(t)
+  const start = {
+    type: 'start',
+    appId: 'comfyui',
+    gpu: 'CPU',
+    version: 'latest',
+    autoOpen: false
+  } as const
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async (_url: string, { signal }: { signal: AbortSignal }) => {
+    requests++
+    if (requests === 1) throw Error('network')
+    if (requests === 2) return Response.json(stable('v1.2.3'))
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+  })
+  await action(start)
+  const first = latest(studio)
+  await until(() => first.phase === 'ready')
+  assert.equal(first.session?.version, 'v1.2.3')
+  await action(start)
+  const pending = latest(studio)
+  await action({ type: 'stop', instance: pending.id })
+  assert.equal(requests, 3)
+  assert.equal(studio.state.instances[pending.id], undefined)
+  assert.equal(calls.filter(([cmd]) => cmd === 'new').length, 1)
+  await studio.shutdown()
+})
+
 test('high memory is requested per allocation and survives session recovery', async (t) => {
   const { studio, store, calls, action } = app(t)
   const start = { type: 'start', appId: 'comfyui', autoOpen: false } as const

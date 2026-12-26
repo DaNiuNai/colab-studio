@@ -225,7 +225,8 @@ export class Studio {
   async allocate(
     runtime: AppRuntime,
     signal: AbortSignal,
-    settings = this.state.settings
+    settings: State['settings'],
+    version?: string
   ): Promise<Session> {
     if (this.allocating) {
       runtime.state.phase = 'waiting'
@@ -246,7 +247,7 @@ export class Studio {
     signal.throwIfAborted()
     runtime.state.phase = 'checking'
     this.update()
-    this.allocating = this.createSession(runtime, signal, settings)
+    this.allocating = this.createSession(runtime, signal, settings, version)
     try {
       return await this.allocating
     } finally {
@@ -256,7 +257,8 @@ export class Studio {
   private async createSession(
     runtime: AppRuntime,
     signal: AbortSignal,
-    settings: State['settings']
+    settings: State['settings'],
+    version?: string
   ): Promise<Session> {
     if (runtime.state.session) throw Error('仍有未释放的实例。')
     const usage = await this.cli.usage(signal)
@@ -265,7 +267,6 @@ export class Studio {
     signal.throwIfAborted()
     if (this.state.closing) throw Error('正在退出。')
     const { id: name, gpu, highMem } = runtime.state
-    const version = runtime.app.preferences(settings).version
     const session: Session = {
       name,
       gpu,
@@ -475,11 +476,18 @@ export class Studio {
     gpu,
     highMem = false,
     autoOpen,
+    version,
     label
   }: Extract<Action, { type: 'start' }>): void {
     if (typeof appId !== 'string' || !Object.hasOwn(this.definitions, appId))
       throw Error('应用未注册。')
     const app = this.definitions[appId]
+    if (
+      version !== undefined &&
+      !(version === 'latest' && app.latestVersion) &&
+      !app.version?.safeParse(version).success
+    )
+      throw Error('应用版本无效，请选择正式版或检查版本号。')
     if (typeof highMem !== 'boolean') throw Error('高内存选项无效。')
     if (highMem && !supportsHighMem(gpu)) throw Error('所选硬件不支持切换高内存。')
     const parsed = labelSchema.safeParse(label)
@@ -494,7 +502,7 @@ export class Studio {
     })
     this.runtimes[id] = runtime
     this.state.instances[id] = runtime.state
-    runtime.start(!!autoOpen)
+    runtime.start(!!autoOpen, 'start', version)
   }
   retire(runtime: AppRuntime): void {
     // A failed launch stays visible until dismissed. Never forget an unreleased VM.

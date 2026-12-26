@@ -21,20 +21,32 @@ export function NewInstance({
   onCreated
 }: Props & { close: () => void; onCreated: () => void }) {
   const [appId, select] = useState<AppId>(appIds[0])
+  const [version, setVersion] = useState(() => appViews[appId].version?.get(state.settings))
   const [label, setLabel] = useState('')
   const [gpu, pick] = useState(state.settings.gpu)
   const [highMem, setHighMem] = useState(false)
   const [auto, toggle] = useState(state.settings.autoOpen)
   const [pending, setPending] = useState(false)
   const view = appViews[appId]
+  const invalidVersion = view.version && !view.version.valid(version ?? '')
   const canSelectMemory = supportsHighMem(gpu)
   const warning = view.warning(state.settings)
   const count = Object.values(state.instances).filter((row) => row.phase !== 'idle').length
 
   async function start() {
-    if (pending) return
+    if (pending || invalidVersion) return
     setPending(true)
-    if (await run({ type: 'start', appId, gpu, highMem, autoOpen: auto, label: label.trim() })) {
+    if (
+      await run({
+        type: 'start',
+        appId,
+        version,
+        gpu,
+        highMem,
+        autoOpen: auto,
+        label: label.trim()
+      })
+    ) {
       onCreated()
       close()
     } else setPending(false)
@@ -42,18 +54,22 @@ export function NewInstance({
   return (
     <Modal
       title="新建实例"
-      hint="选择应用和硬件。每个实例独立运行，单独计费。"
+      hint="选择应用、版本和硬件。每个实例独立运行，单独计费。"
       close={pending ? undefined : close}
       wide
     >
       <div className="instanceForm">
-        <div className="grid grid-cols-2 gap-4">
+        <div className="instanceFields">
           <label className="field">
             应用
             <select
               aria-label="选择应用"
               value={appId}
-              onChange={(e) => select(e.target.value as AppId)}
+              onChange={(e) => {
+                const next = e.target.value as AppId
+                select(next)
+                setVersion(appViews[next].version?.get(state.settings))
+              }}
             >
               {appIds.map((id) => (
                 <option key={id} value={id}>
@@ -62,6 +78,12 @@ export function NewInstance({
               ))}
             </select>
           </label>
+          {view.version && version !== undefined && (
+            <div className="field">
+              应用版本
+              <view.version.Picker key={appId} value={version} onChange={setVersion} />
+            </div>
+          )}
           <label className="field">
             实例名称（可选）
             <input
@@ -136,7 +158,11 @@ export function NewInstance({
         <button className="btn" disabled={pending} onClick={close}>
           取消
         </button>
-        <button className="btn primary" disabled={pending || state.closing} onClick={start}>
+        <button
+          className="btn primary"
+          disabled={pending || state.closing || invalidVersion}
+          onClick={start}
+        >
           <Play fill="currentColor" />
           确认启动 {gpu} {highMem && '高内存'}实例
         </button>

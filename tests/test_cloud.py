@@ -25,9 +25,7 @@ class CloudTest(unittest.TestCase):
         self.project.mkdir(parents=True)
         self.nodes = self.project / "custom_nodes"
         self.root = self.base / "ComfyUI-v0.49.0"
-        self.root.mkdir()
-        (self.root / "requirements.txt").touch()
-        (self.root / "manager_requirements.txt").touch()
+        self.checkout()
         torch = MagicMock()
         torch.cuda.is_available.return_value = False
         self.enterContext(patch.dict(sys.modules, torch=torch, requests=MagicMock()))
@@ -39,6 +37,13 @@ class CloudTest(unittest.TestCase):
         self.probe.connect_ex.return_value = 1
         self.logs = self.enterContext(redirect_stdout(io.StringIO()))
         self.kernel = {}
+
+    def checkout(self):
+        (self.root / "comfy").mkdir(parents=True)
+        (self.root / "requirements.txt").touch()
+        (self.root / "manager_requirements.txt").touch()
+        self.cli_args = self.root / "comfy" / "cli_args.py"
+        self.cli_args.write_text("--models-directory --disable-partner-nodes --disable-api-nodes")
 
     def launch(self, **options):
         self.kernel["studio_options"] = dict(
@@ -93,6 +98,24 @@ class CloudTest(unittest.TestCase):
         self.assertIn("--disable-all-custom-nodes", args)
         self.assertTrue((self.nodes / "example.py").is_file())
 
+    def test_older_release_uses_drive_models_and_legacy_api_flag(self):
+        self.cli_args.write_text("--base-directory --disable-api-nodes")
+        args = self.launch()
+        self.assertNotIn("--models-directory", args)
+        self.assertEqual(args[args.index("--base-directory") + 1], str(self.project))
+        self.assertEqual(args[args.index("--temp-directory") + 1], str(self.root))
+        self.assertIn("--disable-all-custom-nodes", args)
+        self.assertNotIn("--disable-partner-nodes", args)
+        self.assertIn("--disable-api-nodes", args)
+        args = self.launch(restart=True, custom_nodes=True, manager=False, disable_partner_nodes=False)
+        self.assertEqual(args.count("--base-directory"), 1)
+        self.assertNotIn("--disable-api-nodes", args)
+        first = self.kernel["server"]
+        self.cli_args.write_text("--base-directory")
+        with self.assertRaisesRegex(RuntimeError, "API"):
+            self.launch(restart=True)
+        first.terminate.assert_not_called()
+
     def test_restore_skips_disabled_and_survives_broken_nodes(self):
         for name in ["bad", "good", "old.disabled", ".disabled", "__pycache__"]:
             path = self.nodes / name
@@ -142,9 +165,7 @@ class CloudTest(unittest.TestCase):
         # Replace the VM's Python state and source checkout, keeping only the mounted Drive.
         self.kernel = {}
         self.root.rename(self.base / "previous-checkout")
-        self.root.mkdir()
-        (self.root / "requirements.txt").touch()
-        (self.root / "manager_requirements.txt").touch()
+        self.checkout()
         self.pip.reset_mock()
 
         def start(*args, stdout, **kwargs):

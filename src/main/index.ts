@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { mkdirSync } from 'node:fs'
 import { Store } from './storage'
 import { Studio } from './studio'
+import { listComfyVersions } from './comfyVersions'
 import { Vault } from './vault'
 import { scrub, message } from './cli'
 import type { Action } from '../shared/types'
@@ -153,6 +154,7 @@ async function bootstrap(): Promise<void> {
   })
   const methods = {
     state: () => studio.state,
+    comfyVersions: listComfyVersions,
     parse: (url: string) => {
       if (typeof url !== 'string' || url.length > 4096) throw Error('无效链接。')
       return studio.models.parse(url)

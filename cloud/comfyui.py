@@ -203,8 +203,15 @@ def start_on_colab(
             check=True,
         )
     requirements = root / "requirements.txt"
-    if not requirements.is_file():
+    cli_args = root / "comfy" / "cli_args.py"
+    if not requirements.is_file() or not cli_args.is_file():
         raise RuntimeError("源码目录不完整。请换新运行时后重试。")
+    flags = cli_args.read_text(encoding="utf-8")
+    partner_flag = (
+        "--disable-partner-nodes" if "--disable-partner-nodes" in flags else "--disable-api-nodes"
+    )
+    if disable_partner_nodes and partner_flag not in flags:
+        raise RuntimeError("该版本不支持禁用 API 节点，请更换 ComfyUI 版本。")
     manager_requirements = root / "manager_requirements.txt"
     if custom_nodes and manager and not manager_requirements.is_file():
         raise RuntimeError("当前 ComfyUI 版本不支持内置 Manager，请关闭 Manager 或更换版本。")
@@ -240,11 +247,16 @@ def start_on_colab(
         "sqlite:///" + str(base / "comfy-session.db"),
     ]
     if disable_partner_nodes:
-        args.append("--disable-partner-nodes")
+        args.append(partner_flag)
+        if partner_flag == "--disable-api-nodes":
+            print("旧版本使用 --disable-api-nodes，可能同时限制画布联网。", flush=True)
+    # Older releases locate models under the base directory. Keep temp cleanup off Drive.
+    if custom_nodes or "--models-directory" not in flags:
+        args.extend(["--base-directory", str(home), "--temp-directory", str(root)])
+    if "--models-directory" in flags:
+        args.extend(["--models-directory", str(models)])
     if custom_nodes:
         print("自定义节点目录", nodes, flush=True)
-        # Manager installs into the first custom_nodes path. Keep temp cleanup off Drive.
-        args.extend(["--base-directory", str(home), "--temp-directory", str(root)])
         if manager:
             print("正在准备 ComfyUI Manager。", flush=True)
             install_packages("-r", str(manager_requirements))
@@ -255,7 +267,6 @@ def start_on_colab(
         args.append("--disable-all-custom-nodes")
     if cpu:
         args.append("--cpu")
-    args.extend(["--models-directory", str(models)])
     print("STUDIO_STARTING", flush=True)
     log_path = base / "comfy-colab.log"
     with log_path.open("w") as log:

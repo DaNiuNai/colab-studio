@@ -102,7 +102,11 @@ export class AppRuntime {
     if (this.state.phase !== 'ready' || !this.state.port) throw Error(this.app.name + ' 尚未就绪。')
     this.studio.hooks.open(`http://127.0.0.1:${this.state.port}/`)
   }
-  start(autoOpen: boolean, mode: 'start' | 'reconnect' | 'restart' = 'start'): void {
+  start(
+    autoOpen: boolean,
+    mode: 'start' | 'reconnect' | 'restart',
+    requestedVersion?: string
+  ): void {
     const restart = mode === 'restart'
     const { session: existing } = this.state
     if (this.launch || this.stopping || this.studio.state.closing)
@@ -133,7 +137,20 @@ export class AppRuntime {
           await this.connect(existing!, signal, autoOpen)
           return
         }
-        const current = existing ?? (await this.studio.allocate(this, signal, settings))
+        let version =
+          existing?.version ?? requestedVersion ?? this.app.preferences(settings).version
+        if (version === 'latest' && this.app.latestVersion) {
+          this.log('正在查询最新正式版。')
+          version = await this.app.latestVersion(signal)
+          signal.throwIfAborted()
+          this.log('最新正式版为 ' + version + '。')
+        }
+        // Older sessions may lack a version. Pin it once, just like a new allocation.
+        if (existing && !existing.version && version) {
+          existing.version = version
+          this.studio.persistSessions()
+        }
+        const current = existing ?? (await this.studio.allocate(this, signal, settings, version))
         signal.throwIfAborted()
         if (!restart) this.update({ phase: 'installing' })
         this.log('正在准备运行环境。')

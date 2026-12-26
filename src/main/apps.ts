@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import { apps, type AppId } from '../shared/apps'
+import { apps, comfyVersionTag, isComfyVersion, type AppId } from '../shared/apps'
 import type { Resources, Session, Settings } from '../shared/types'
+import { latestComfyVersion } from './comfyVersions'
 
 // Only built-in definitions can select cloud scripts, SSH destinations and probes.
 export interface Application {
@@ -10,17 +11,17 @@ export interface Application {
   remotePort: number
   preferences: (settings: Settings) => { port: number; version?: string }
   version?: z.ZodString
+  latestVersion?: (signal: AbortSignal) => Promise<string>
   launchOptions: (session: Session, settings: Settings, restart: boolean) => object
   probe: (port: number) => Promise<unknown>
   stats?: (port: number) => Promise<Resources>
   warning?: (line: string) => string | undefined
 }
 
-const version = z.string().regex(/^v\d+\.\d+\.\d+$/)
 export const appSchemas = {
   comfyui: z.object({
     port: z.number().int().min(1024).max(65535),
-    version,
+    version: z.string().refine(isComfyVersion),
     customNodes: z.boolean(),
     manager: z.boolean(),
     restoreDeps: z.boolean(),
@@ -52,14 +53,14 @@ export const applications = {
     script: 'comfyui',
     remotePort: 8188,
     preferences: (settings) => settings.apps.comfyui,
-    version,
+    version: z.string().regex(comfyVersionTag),
+    latestVersion: latestComfyVersion,
     launchOptions(session, settings, restart) {
-      const { version, customNodes, manager, restoreDeps, disablePartnerNodes } =
-        settings.apps.comfyui
+      const { customNodes, manager, restoreDeps, disablePartnerNodes } = settings.apps.comfyui
       return {
         gpu: session.gpu,
         project: session.folder,
-        version: session.version ?? version,
+        version: session.version,
         restart,
         custom_nodes: customNodes,
         manager: customNodes && manager,

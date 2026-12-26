@@ -7,6 +7,10 @@ import { Row, Switch, type Props } from './components/ui'
 
 export function Preferences({ state: s, run }: Props) {
   const [form, setForm] = useState(s.settings)
+  const invalidVersion = appIds.some((id) => {
+    const version = appViews[id].version
+    return version && !version.valid(version.get(form))
+  })
   const [key, setKey] = useState<string | undefined>(),
     [saved, setSaved] = useState(false),
     [saving, setSaving] = useState(false)
@@ -33,7 +37,7 @@ export function Preferences({ state: s, run }: Props) {
     <div className="prefs">
       <div className="row save">
         <h2>偏好设置</h2>
-        <button className="btn primary" disabled={saving} onClick={save}>
+        <button className="btn primary" disabled={saving || invalidVersion} onClick={save}>
           <Check />
           {saved ? '已保存' : '保存更改'}
         </button>

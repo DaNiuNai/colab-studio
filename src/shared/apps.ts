@@ -8,6 +8,9 @@ export const apps = {
 export type AppId = keyof typeof apps
 export const appIds = Object.keys(apps) as AppId[]
 
+export const comfyVersionTag = /^v\d+\.\d+\.\d+$/
+export const isComfyVersion = (value: string) => value === 'latest' || comfyVersionTag.test(value)
+
 export const appDefaults = {
   comfyui: {
     port: 8188,

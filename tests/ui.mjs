@@ -93,7 +93,37 @@ try {
   }
   const buttons = (name) => page.getByRole('button', { name, exact: true })
   await buttons('重启 ComfyUI').waitFor()
+  await app.evaluate(() => {
+    globalThis.fetch = async (url) => {
+      if (!url.startsWith('https://api.github.com/repos/Comfy-Org/ComfyUI/releases'))
+        throw Error('Unexpected URL')
+      if (!globalThis.mockReleases) return new Response(null, { status: 503 })
+      const release = (tag_name) => ({ tag_name, draft: false, prerelease: false })
+      return Response.json(
+        url.endsWith('/latest')
+          ? release('v1.0.1')
+          : [release('v1.0.0'), release('v0.49.0'), release('v0.48.0')]
+      )
+    }
+  })
   await click('设置')
+  const version = page.getByRole('combobox', { name: 'ComfyUI 版本', exact: true })
+  const customVersion = page.getByRole('textbox', { name: 'ComfyUI 版本号' })
+  assert.equal(await version.inputValue(), 'v0.49.0')
+  await wait('版本列表加载失败，重试')
+  await version.selectOption('manual')
+  await customVersion.fill('main')
+  assert(await buttons('保存更改').isDisabled())
+  await customVersion.fill('v0.47.0')
+  assert(await buttons('保存更改').isEnabled())
+  await app.evaluate(() => {
+    globalThis.mockReleases = true
+  })
+  await click('版本列表加载失败，重试')
+  await version.locator('option[value="v1.0.0"]').waitFor({ state: 'attached' })
+  assert.equal(await customVersion.inputValue(), 'v0.47.0')
+  await shot('version-settings')
+  await version.selectOption('latest')
   const toggle = (name) => page.getByRole('switch', { name })
   assert.equal(await toggle('启用自定义节点').isChecked(), false)
   assert.equal(await toggle('启用 ComfyUI Manager').count(), 0)
@@ -110,7 +140,9 @@ try {
   await click('确认重启')
   await wait('重启中')
   await wait('连接中断')
-  assert.equal(JSON.parse(readFileSync(join(root, 'sessions.json'))).canvas.name, canvas.name)
+  const recovered = JSON.parse(readFileSync(join(root, 'sessions.json'))).instances[0].session
+  assert.equal(recovered.name, canvas.name)
+  assert.equal(recovered.version, 'v1.0.1')
   const restart = JSON.parse(readFileSync(join(tmp, 'restart.json')))
   assert(restart.restart && restart.manager && restart.custom_nodes && restart.restore_deps)
   await buttons('停止实例').click()
@@ -123,6 +155,12 @@ try {
   assert.equal(await page.getByPlaceholder('一次性授权码').count(), 0)
   await shot('home')
   await click('新建实例')
+  assert.equal(await version.inputValue(), 'latest')
+  await version.selectOption('manual')
+  await customVersion.fill('v0.4')
+  assert(await buttons('确认启动 L4 实例').isDisabled())
+  await customVersion.fill('v0.47.0')
+  assert(await buttons('确认启动 L4 实例').isEnabled())
   const highMem = toggle('高内存')
   assert(await highMem.isDisabled())
   await click('CPU')
@@ -159,16 +197,22 @@ try {
       if (bin === 'ssh-keygen') setImmediate(() => child.emit('close', 0))
       return child
     }
-    globalThis.fetch = async () => ({
-      ok: true,
-      json: async () => ({
-        devices: [{ name: 'cuda:0 : Mock L4 : 0', vram_total: 24e9, vram_free: 22e9 }],
-        system: { ram_total: 52e9, ram_free: 48e9 }
-      })
-    })
+    const releases = globalThis.fetch
+    globalThis.fetch = async (url) =>
+      url.startsWith('https://api.github.com/')
+        ? releases(url)
+        : {
+            ok: true,
+            json: async () => ({
+              devices: [{ name: 'cuda:0 : Mock L4 : 0', vram_total: 24e9, vram_free: 22e9 }],
+              system: { ram_total: 52e9, ram_free: 48e9 }
+            })
+          }
   })
   async function createInstance(label, useHighMem = false) {
     await click('新建实例')
+    assert.equal(await version.inputValue(), 'latest')
+    if (!useHighMem) await version.selectOption('v0.48.0')
     await page.getByLabel('实例名称（可选）').fill(label)
     assert.equal(await highMem.isChecked(), false)
     if (useHighMem) {
@@ -211,6 +255,9 @@ try {
   assert.notEqual(first.session.output, second.session.output)
   assert.equal(first.label, '主画布')
   assert.equal(second.label, '测试画布')
+  assert.equal(first.session.version, 'v0.48.0')
+  assert.equal(second.session.version, 'v1.0.1')
+  assert.equal(JSON.parse(readFileSync(join(root, 'settings.json'))).apps.comfyui.version, 'latest')
   assert.equal(first.session.highMem, false)
   assert.equal(second.session.highMem, true)
   assert.equal(JSON.parse(readFileSync(join(root, 'sessions.json'))).instances.length, 2)
@@ -233,6 +280,7 @@ try {
   await click('清除筛选')
   await primary.getByLabel('实例详情').click()
   await wait(first.session.output)
+  await wait('ComfyUI v0.48.0')
   await shot('details')
   await click('查看日志')
   assert.equal(await page.getByLabel('筛选实例').inputValue(), instance)
@@ -301,6 +349,15 @@ try {
       return [...elements].every((el) => el.scrollWidth <= el.clientWidth + 1)
     })
   )
+  await click('设置')
+  assert.equal(await version.inputValue(), 'latest')
+  await version.selectOption('manual')
+  await customVersion.fill('v0.48.0')
+  const versionRow = page.locator('.prefRow').filter({ has: version })
+  await versionRow.scrollIntoViewIfNeeded()
+  assert(await versionRow.evaluate((row) => row.scrollWidth <= row.clientWidth + 1))
+  await shot('version-compact')
+  await click('工作台')
   await click('新建下载')
   await picker.selectOption(second.id)
   await page.locator('input[type=url]').fill('https://example.org/stuck.safetensors')
@@ -339,7 +396,7 @@ try {
   assert.equal(existsSync(join(root, 'models.json')), true)
   assert.deepEqual(errors, [])
   console.log(
-    'Electron UI checks passed: multiple instances, independent ports, filters, logs, restart recovery, auth, downloads, targeted stop, compact and dark layouts.'
+    'Electron UI checks passed: version selection, multiple instances, independent ports, filters, logs, restart recovery, auth, downloads, targeted stop, compact and dark layouts.'
   )
 } finally {
   await app.evaluate(({ dialog }) => {

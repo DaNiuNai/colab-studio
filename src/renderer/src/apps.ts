@@ -1,10 +1,15 @@
 import type { ComponentType } from 'react'
-import { apps, type AppId } from '../../shared/apps'
+import { apps, isComfyVersion, type AppId } from '../../shared/apps'
 import { hardwareLabel, type GPU, type Settings, type InstanceInfo } from '../../shared/types'
-import { ComfyPreferences } from './ComfyPreferences'
+import { ComfyPreferences, ComfyVersionPicker } from './ComfyPreferences'
 
 interface AppView {
   Preferences: ComponentType<{ settings: Settings; change: (apps: Settings['apps']) => void }>
+  version?: {
+    Picker: ComponentType<{ value: string; onChange: (version: string) => void }>
+    get: (settings: Settings) => string
+    valid: (version: string) => boolean
+  }
   hardwareHints: Record<GPU, string>
   recoveryHint: string
   restartHint: string
@@ -15,6 +20,11 @@ interface AppView {
 export const appViews: Record<AppId, AppView> = {
   comfyui: {
     Preferences: ComfyPreferences,
+    version: {
+      Picker: ComfyVersionPicker,
+      get: (settings) => settings.apps.comfyui.version,
+      valid: isComfyVersion
+    },
     hardwareHints: {
       CPU: '浏览与调试',
       T4: '轻量生成',

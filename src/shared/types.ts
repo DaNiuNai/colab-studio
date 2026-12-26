@@ -197,7 +197,13 @@ export function isDownloading(state: State, session?: Session): boolean {
   )
 }
 export type Action =
-  | (RuntimeHardware & { type: 'start'; appId: string; autoOpen: boolean; label?: string })
+  | (RuntimeHardware & {
+      type: 'start'
+      appId: string
+      autoOpen: boolean
+      label?: string
+      version?: string
+    })
   | { type: 'stop' | 'forceStop' | 'open' | 'reconnect' | 'restart'; instance: string }
   | {
       type:
@@ -219,6 +225,7 @@ export type Action =
 export interface Bridge {
   state: () => Promise<State>
   invoke: (action: Action) => Promise<void>
+  comfyVersions: () => Promise<string[]>
   parse: (url: string) => Promise<Catalog>
   watch: (listener: (state: State) => void) => () => void
   platform: string

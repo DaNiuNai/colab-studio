@@ -1027,6 +1027,21 @@ select {
 .prefRow select {
   width: 125px;
 }
+.prefRow .versionPicker {
+  flex: 0 0 258px;
+  min-width: 0;
+}
+.versionPicker input,
+.versionPicker select {
+  flex: 1;
+}
+.versionPicker .link {
+  font-size: 12px;
+  margin-top: 6px;
+}
+.versionPicker .spin {
+  color: var(--muted);
+}
 .segments {
   display: flex;
   gap: 2px;
@@ -1307,6 +1322,15 @@ select {
 }
 .modal:has(.instanceForm) {
   width: min(748px, 94vw);
+}
+.instanceFields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: start;
+  gap: 16px;
+}
+.instanceFields:has(.versionPicker) {
+  grid-template-columns: 1fr 1.6fr 1.5fr;
 }
 .hardwareHeader {
   margin: 21px 0 10px;
