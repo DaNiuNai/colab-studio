@@ -41,7 +41,7 @@ if(read.includes('STUDIO_READY')){
  require('fs').writeFileSync('restart.json',JSON.stringify(opt))
  if (opt.restart) setTimeout(()=>{ console.error("mock restart failure"); process.exitCode=1 }, 500)
  else {
-   console.log("STUDIO_OUTPUT output/20261224-120000-"+process.argv[3].slice(-16))
+   console.log(opt.instance ? "STUDIO_OUTPUT ai-toolkit/output" : "STUDIO_OUTPUT output/20261224-120000-"+process.argv[3].slice(-16))
    console.log("STUDIO_DISK 120000000000 97000000000")
    console.log("STUDIO_READY")
  }
@@ -133,6 +133,7 @@ try {
   for (const name of ['启用 ComfyUI Manager', '自动恢复扩展依赖', '禁用付费 API 节点'])
     assert.equal(await toggle(name).isChecked(), true)
   await shot('nodes')
+  await page.getByLabel('AI Toolkit 本地端口').fill('9867')
   await click('保存更改')
   await wait('已保存')
   await click('工作台')
@@ -240,6 +241,10 @@ try {
         : {
             ok: true,
             json: async () => ({
+              queues: [],
+              gpus: [{ name: 'Mock L4', memory: { total: 23034, free: 22000 } }],
+              totalMemory: 51200,
+              availableMemory: 48000,
               devices: [{ name: 'cuda:0 : Mock L4 : 0', vram_total: 24e9, vram_free: 22e9 }],
               system: { ram_total: 52e9, ram_free: 48e9 }
             })
@@ -355,7 +360,7 @@ try {
   await page.locator('input[type=url]').fill('https://example.org/config.json')
   await click('解析')
   await page.getByPlaceholder('留空保存到项目根目录').fill('datasets/demo')
-  await wait('Comfy-Colab/datasets/demo/config.json')
+  await wait('ColabStudio/datasets/demo/config.json')
   await shot('file')
   await click('加入下载队列')
   await wait('config.json')
@@ -437,13 +442,54 @@ try {
     await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
     'rgb(24, 25, 29)'
   )
+  const appPicker = page.getByRole('combobox', { name: '选择应用' })
+  await click('新建实例')
+  await appPicker.selectOption('aitoolkit')
+  assert.equal(await version.count(), 0)
+  await wait('LoRA 训练')
+  await shot('toolkit-new')
+  await appPicker.selectOption('comfyui')
+  assert.equal(await version.inputValue(), 'latest')
+  await appPicker.selectOption('aitoolkit')
+  await click('确认启动 L4 实例')
+  await click('已完成授权')
+  const training = page.locator('[data-instance^="aitk-"]')
+  await training.getByRole('button', { name: '打开', exact: true }).waitFor()
+  assert.equal(await primary.count(), 1)
+  await training.getByLabel('实例详情').click()
+  await wait('AI Toolkit v0.14.8')
+  await wait('ai-toolkit/output')
+  const toolkit = await page.evaluate(async () =>
+    Object.values((await window.studio.state()).instances).find((row) => row.appId === 'aitoolkit')
+  )
+  assert.equal(toolkit.session.version, 'v0.14.8')
+  assert.equal(toolkit.port, 9867)
+  await shot('toolkit-running')
+  assert(
+    await page
+      .locator('.asideLive .truncate')
+      .filter({ hasText: 'AI Toolkit' })
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+  )
+  await click('新建实例')
+  await appPicker.selectOption('aitoolkit')
+  assert(await buttons('确认启动 L4 实例').isDisabled())
+  await page.getByText(/此项目已有 AI Toolkit/).waitFor()
+  await click('取消')
+  await training.getByLabel('重启 AI Toolkit').click()
+  await page.getByText(/请先在 AI Toolkit 中停止训练/).waitFor()
+  await click('取消')
+  await training.getByLabel('停止实例').click()
+  await click('确认停止')
+  await training.waitFor({ state: 'detached' })
+  assert.equal(await primary.count(), 1)
   await click('运行日志')
   await wait('偏好设置已保存。')
   assert.equal(JSON.parse(readFileSync(join(root, 'settings.json'))).theme, 'dark')
   assert.equal(existsSync(join(root, 'models.json')), true)
   assert.deepEqual(errors, [])
   console.log(
-    'Electron UI checks passed: version selection, multiple instances, independent ports, filters, logs, restart recovery, auth, downloads, targeted stop, compact and dark layouts.'
+    'Electron UI checks passed: ComfyUI, AI Toolkit, per-project limits, version selection, multiple instances, independent ports, filters, logs, restart recovery, auth, downloads, targeted stop, compact and dark layouts.'
   )
 } finally {
   await app.evaluate(({ dialog }) => {

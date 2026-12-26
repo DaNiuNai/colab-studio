@@ -1395,6 +1395,13 @@ select {
   aside {
     width: 181px;
   }
+  .asideLive {
+    padding-inline: 7px;
+    gap: 4px;
+  }
+  .asideLive .shrink-0 {
+    font-size: 11px;
+  }
   .content {
     padding: 23px 25px;
   }

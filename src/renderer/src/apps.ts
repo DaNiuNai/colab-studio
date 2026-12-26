@@ -1,7 +1,8 @@
 import type { ComponentType } from 'react'
-import { apps, isComfyVersion, type AppId } from '../../shared/apps'
+import { apps, isComfyVersion, toolkitVersion, type AppId } from '../../shared/apps'
 import { hardwareLabel, type GPU, type Settings, type InstanceInfo } from '../../shared/types'
 import { ComfyPreferences, ComfyVersionPicker } from './ComfyPreferences'
+import { ToolkitPreferences } from './ToolkitPreferences'
 
 interface AppView {
   Preferences: ComponentType<{ settings: Settings; change: (apps: Settings['apps']) => void }>
@@ -11,6 +12,7 @@ interface AppView {
     valid: (version: string) => boolean
   }
   hardwareHints: Record<GPU, string>
+  labelExample: string
   recoveryHint: string
   restartHint: string
   sharingHint?: string
@@ -20,6 +22,7 @@ interface AppView {
 export const appViews: Record<AppId, AppView> = {
   comfyui: {
     Preferences: ComfyPreferences,
+    labelExample: '分镜草稿',
     version: {
       Picker: ComfyVersionPicker,
       get: (settings) => settings.apps.comfyui.version,
@@ -39,6 +42,21 @@ export const appViews: Record<AppId, AppView> = {
       settings.apps.comfyui.customNodes
         ? '将加载云盘中的自定义节点。请确认扩展可信，它们可访问整个 Drive。'
         : undefined
+  },
+  aitoolkit: {
+    Preferences: ToolkitPreferences,
+    labelExample: '风格 LoRA 训练',
+    hardwareHints: {
+      CPU: '整理数据集',
+      T4: '小模型训练',
+      L4: 'LoRA 训练',
+      A100: '大模型训练',
+      G4: '视频模型训练'
+    },
+    sharingHint: `AI Toolkit ${toolkitVersion} · 数据集、输出和任务记录保存在云盘项目的 ai-toolkit/ 下，每个项目限一台。`,
+    recoveryHint: '请先尝试重连，避免中断训练。若界面无响应，可重启 AI Toolkit。',
+    restartHint: '重启后请刷新训练页面，确认任务状态。',
+    warning: () => undefined
   }
 }
 

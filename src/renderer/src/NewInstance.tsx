@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Check, Coins, Play } from 'lucide-react'
 import { appIds, apps, type AppId } from '../../shared/apps'
-import { hardware, supportsHighMem, type GPU } from '../../shared/types'
+import { hardware, projectConflict, supportsHighMem, type GPU } from '../../shared/types'
 import { appViews } from './apps'
 import { Device, DriveLogo } from './components/Artwork'
 import { Modal, Switch, type Props } from './components/ui'
@@ -43,10 +43,11 @@ export function NewInstance({
   const balance =
     state.accountError || !Number.isFinite(state.usage?.balance) ? undefined : state.usage?.balance
   const warning = view.warning(state.settings)
+  const conflict = projectConflict(state, appId)
   const count = Object.values(state.instances).filter((row) => row.phase !== 'idle').length
 
   async function start() {
-    if (pending || invalidVersion) return
+    if (pending || invalidVersion || conflict) return
     setPending(true)
     if (
       await run({
@@ -99,7 +100,7 @@ export function NewInstance({
           <label className="field">
             实例名称（可选）
             <input
-              placeholder="例如，分镜草稿"
+              placeholder={'例如，' + view.labelExample}
               maxLength={32}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
@@ -177,7 +178,13 @@ export function NewInstance({
         </div>
         <div className="note">
           <div>
-            {count > 0 && <p>已有 {count} 个实例，启动新实例不会停止它们。</p>}
+            {conflict ? (
+              <p role="alert" className="textError">
+                {conflict}
+              </p>
+            ) : (
+              count > 0 && <p>已有 {count} 个实例，启动新实例不会停止它们。</p>
+            )}
             {view.sharingHint && <p>{view.sharingHint}</p>}
             <p>
               分配实例后开始计费，安装和空闲时间也会消耗计算单元。授权范围覆盖整个 Google Drive。
@@ -192,7 +199,7 @@ export function NewInstance({
         </button>
         <button
           className="btn primary"
-          disabled={pending || state.closing || invalidVersion}
+          disabled={pending || state.closing || invalidVersion || !!conflict}
           onClick={start}
         >
           <Play fill="currentColor" />

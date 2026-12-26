@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-react'
 import { instanceTitle } from './apps'
+import { apps, type AppId } from '../../shared/apps'
 import type { Action, State } from '../../shared/types'
 import logo from './assets/brand.svg'
 import { Dashboard } from './Dashboard'
@@ -120,7 +121,7 @@ function App() {
                   }}
                 >
                   <i />
-                  <span className="truncate">{item.label || item.gpu}</span>
+                  <span className="truncate">{item.label || apps[item.appId as AppId].name}</span>
                   <span className="shrink-0">#{item.id.slice(-6)}</span>
                   <ArrowUpRight />
                 </button>

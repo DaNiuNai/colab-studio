@@ -12,7 +12,7 @@ import { applications, type Application } from '../src/main/apps'
 import { listComfyVersions } from '../src/main/comfyVersions'
 import { Studio } from '../src/main/studio'
 import { Tunnel } from '../src/main/tunnel'
-import type { Action, Selection } from '../src/shared/types'
+import { defaults, type Action, type Selection } from '../src/shared/types'
 
 const sha = 'a'.repeat(64)
 const sample: Selection = {
@@ -151,6 +151,7 @@ function app(
       if (text.includes('STUDIO_READY')) {
         assert(text.includes('def stop_server('))
         assert(!text.includes('flush_and_unmount'))
+        if (text.includes('def start_toolkit(')) opts.onLine?.('STUDIO_OUTPUT ai-toolkit/output')
         launches.push(data)
         opts.onLine?.('STUDIO_STARTING')
         return 'STUDIO_READY'
@@ -192,6 +193,128 @@ function app(
 }
 const stable = (tag_name: string) => ({ tag_name, draft: false, prerelease: false })
 
+test('Drive defaults respect saved project names and reject repeated project roots in model paths', (t) => {
+  const { store } = app(t)
+  assert.equal(store.settings().driveFolder, 'ColabStudio')
+  for (const folder of [defaults.driveFolder, 'Comfy-Colab'])
+    assert.throws(() => checkPath(folder.toUpperCase() + '/models/loras', 'example.pt'))
+  for (const driveFolder of ['Comfy-Colab', '我的项目']) {
+    store.write('settings.json', { driveFolder })
+    assert.equal(store.settings().driveFolder, driveFolder)
+  }
+})
+
+test('AI Toolkit is single per project from allocation to release, independent of ComfyUI', async (t) => {
+  const { studio, store, action, calls, launches, enqueue } = app(t, applications, (s) => {
+    s.write('settings.json', { apps: { comfyui: { port: 9123 } } })
+  })
+  const settings = studio.state.settings
+  assert.equal(settings.apps.comfyui.port, 9123)
+  assert.equal(settings.apps.aitoolkit.port, 8675)
+  const update = (port: number) =>
+    action({
+      type: 'settings',
+      settings: { ...settings, apps: { ...settings.apps, aitoolkit: { port } } }
+    })
+  await assert.rejects(update(0), /端口/)
+  await update(9124)
+  assert.equal(store.settings().apps.aitoolkit.port, 9124)
+  const start = { type: 'start', appId: 'aitoolkit', gpu: 'L4', autoOpen: false } as const
+  await assert.rejects(action({ ...start, version: 'latest' }), /版本/)
+  await action({ ...start, appId: 'comfyui' })
+  await action(start)
+  const toolkit = latest(studio, start.appId)
+  assert.equal(toolkit.phase, 'waiting')
+  await assert.rejects(action(start), /已有 AI Toolkit/)
+  await action({ ...start, appId: 'comfyui' })
+  await until(() => Object.values(studio.state.instances).every((row) => row.phase === 'ready'))
+  assert.match(toolkit.id, /^aitk-[0-9a-f]{16}$/)
+  assert.equal(toolkit.port, 9124)
+  assert.equal(toolkit.session?.version, 'v0.14.8')
+  assert.equal(toolkit.session?.output, 'ai-toolkit/output')
+  assert.deepEqual(
+    launches.find((opt) => opt.instance === toolkit.id),
+    {
+      project: defaults.driveFolder,
+      gpu: 'L4',
+      instance: toolkit.id,
+      restart: false
+    }
+  )
+  await assert.rejects(action(start), /已有 AI Toolkit/)
+  await enqueue('training.pt', toolkit.id)
+  await until(() => studio.state.queue[0].status === 'done')
+  assert.equal(studio.state.queue[0].instance, toolkit.id)
+  await action({ type: 'restart', instance: toolkit.id })
+  await until(() => toolkit.phase === 'ready')
+  assert.equal(launches.at(-1)?.restart, true)
+  assert.equal(launches.at(-1)?.instance, toolkit.id)
+  assert.equal(calls.filter(([command]) => command === 'new').length, 3)
+  const snapshot = store.read('sessions.json', {})
+  await action({ type: 'stop', instance: toolkit.id })
+  assert.equal(Object.keys(studio.state.instances).length, 2)
+  await action(start)
+  await until(() => latest(studio, start.appId).phase === 'ready')
+  await studio.shutdown()
+
+  const restored = app(t, applications, (s) => s.write('sessions.json', snapshot))
+  const saved = latest(restored.studio, start.appId)
+  assert.equal(saved.session?.output, 'ai-toolkit/output')
+  await assert.rejects(restored.action(start), /已有 AI Toolkit/)
+  await restored.action({ type: 'reconnect', instance: saved.id })
+  await until(() => saved.phase === 'ready')
+  assert.equal(restored.launches.length, 0)
+  await restored.studio.shutdown()
+})
+
+test('a reported AI Toolkit backup failure keeps the VM available for a retry', async (t) => {
+  const { studio, action, calls } = app(t)
+  const start = { type: 'start', appId: 'aitoolkit', gpu: 'A100', autoOpen: false } as const
+  await action(start)
+  const row = latest(studio, start.appId)
+  await until(() => row.phase === 'ready')
+  const run = studio.cli.run
+  studio.cli.run = async (args, opts) => {
+    if (opts?.input?.includes('flush_and_unmount')) {
+      opts.onLine?.('STUDIO_SYNC_FAILED')
+      throw Error('mock backup failed')
+    }
+    return run(args, opts)
+  }
+  await action({ type: 'stop', instance: row.id })
+  assert.equal(row.phase, 'recovery')
+  assert.match(row.error!, /任务记录同步失败/)
+  assert(!calls.some(([command]) => command === 'stop'))
+  await assert.rejects(action(start), /已有 AI Toolkit/)
+  studio.cli.run = run
+  assert(await studio.shutdown())
+})
+
+test('AI Toolkit checks its queue and reports device stats in bytes', async (t) => {
+  const toolkit = applications.aitoolkit
+  let queues: unknown = []
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.equal(options.redirect, 'error')
+    assert(url.startsWith('http://127.0.0.1:8675/api/'))
+    if (url.endsWith('/queue')) return Response.json({ queues })
+    if (url.endsWith('/cpu')) return Response.json({ totalMemory: 51200, availableMemory: 44000 })
+    if (url.endsWith('/gpu'))
+      return Response.json({ gpus: [{ name: 'L4', memory: { total: 23034, free: 22000 } }] })
+    throw Error('Unexpected API')
+  })
+  await toolkit.probe(toolkit.remotePort)
+  queues = null
+  await assert.rejects(toolkit.probe(8675), /任务队列/)
+  const mib = 1024 ** 2
+  assert.deepEqual(await toolkit.stats(8675), {
+    gpu: 'L4',
+    free: 22000 * mib,
+    total: 23034 * mib,
+    ram: 51200 * mib,
+    ramFree: 44000 * mib
+  })
+})
+
 test('ComfyUI picker retries failures, shares requests and lists only unique stable tags', async (t) => {
   let calls = 0
   t.mock.method(globalThis, 'fetch', async (url: string) => {
@@ -228,7 +351,10 @@ test('latest is resolved per allocation, overrides are local and restored sessio
   const settings = studio.state.settings
   await action({
     type: 'settings',
-    settings: { ...settings, apps: { comfyui: { ...settings.apps.comfyui, version: 'latest' } } }
+    settings: {
+      ...settings,
+      apps: { ...settings.apps, comfyui: { ...settings.apps.comfyui, version: 'latest' } }
+    }
   })
   const start = { type: 'start', appId: 'comfyui', gpu: 'CPU', autoOpen: false } as const
   for (const version of [undefined, 'v0.48.0', 'latest']) {
@@ -374,7 +500,7 @@ test('restart applies node preferences to the same mounted VM and keeps its vers
   const canvas = latest(studio).session!
   assert.deepEqual(launches[0], {
     gpu: 'L4',
-    project: 'Comfy-Colab',
+    project: defaults.driveFolder,
     version: canvas.version,
     restart: false,
     custom_nodes: false,
@@ -387,6 +513,7 @@ test('restart applies node preferences to the same mounted VM and keeps its vers
     settings: {
       ...studio.state.settings,
       apps: {
+        ...studio.state.settings.apps,
         comfyui: { ...studio.state.settings.apps.comfyui, version: 'v1.2.3', customNodes: true }
       }
     }
@@ -424,6 +551,7 @@ test('restart applies node preferences to the same mounted VM and keeps its vers
     settings: {
       ...studio.state.settings,
       apps: {
+        ...studio.state.settings.apps,
         comfyui: {
           ...studio.state.settings.apps.comfyui,
           manager: false,
@@ -969,7 +1097,7 @@ test('two applications run independently and only the chosen VM handles the down
   studio.cli.exec = async (name, script, options, opts) => {
     if (typeof script === 'object' && script.start === 'demo') {
       assert.match(name, /^demo-/)
-      assert.deepEqual(options, { folder: 'Comfy-Colab', restart: launches++ > 0 })
+      assert.deepEqual(options, { folder: defaults.driveFolder, restart: launches++ > 0 })
       return 'STUDIO_READY'
     }
     return exec(name, script, options, opts)

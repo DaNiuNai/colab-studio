@@ -17,7 +17,7 @@ def validate_destination(project, folder, name, destination):
         if (parts[0] if parts else name).lower() == "metadata":
             raise ValueError("metadata 是项目索引目录，请选择其他位置。")
         return parts
-    if parts[0].lower() in {"comfy-colab", "models"}:
+    if parts[0].lower() in {"colabstudio", "comfy-colab", "models"}:
         raise ValueError("请从 models 的下一级开始填写，例如 loras 或 loras/风格。")
     return ["models", *parts]
 

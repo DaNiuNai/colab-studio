@@ -6,6 +6,7 @@ import {
   supportsHighMem,
   downloadPath,
   downloadTargets,
+  projectConflict,
   type Action,
   type Log,
   type ModelInfo,
@@ -302,11 +303,24 @@ export class Studio {
     if (force) {
       this.log('实例', '正在强制停止，跳过云盘同步。', 'warning', name)
     } else if (mounted) {
+      let syncFailed = false
       try {
-        await this.cli.exec(name, 'stop', {})
+        await this.cli.exec(
+          name,
+          'stop',
+          {},
+          {
+            onLine: (line) => {
+              if (line === 'STUDIO_SYNC_FAILED') syncFailed = true
+            }
+          }
+        )
       } catch {
-        this.log('实例', '云盘同步未确认，请检查云盘文件。仍将释放实例。', 'warning', name)
+        if (!syncFailed)
+          this.log('实例', '云盘同步未确认，请检查云盘文件。仍将释放实例。', 'warning', name)
       }
+      if (syncFailed)
+        throw Error('训练任务记录同步失败，已保留实例，仍在计费。请检查云盘后重试停止。')
     }
     try {
       const stopping = this.cli.run(['stop', '-s', name], { allowMissing: true })
@@ -482,6 +496,8 @@ export class Studio {
     if (typeof appId !== 'string' || !Object.hasOwn(this.definitions, appId))
       throw Error('应用未注册。')
     const app = this.definitions[appId]
+    const conflict = projectConflict(this.state, appId)
+    if (conflict) throw Error(conflict)
     if (
       version !== undefined &&
       !(version === 'latest' && app.latestVersion) &&

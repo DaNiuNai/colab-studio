@@ -1,4 +1,4 @@
-import { appDefaults } from './apps'
+import { appDefaults, apps, type AppId } from './apps'
 
 export const hardware = ['CPU', 'T4', 'L4', 'A100', 'G4'] as const
 export type GPU = (typeof hardware)[number]
@@ -27,7 +27,7 @@ export const defaults = {
   gpu: 'L4' as GPU,
   autoOpen: true,
   cli: '',
-  driveFolder: 'Comfy-Colab',
+  driveFolder: 'ColabStudio',
   apps: appDefaults,
   proxy: 'http://127.0.0.1:10808',
   defaultFolder: 'checkpoints'
@@ -182,6 +182,20 @@ export type State = {
   closing: boolean
   home: string
   modelCount: number
+}
+export function projectConflict(state: State, appId: string): string | undefined {
+  if (!Object.hasOwn(apps, appId)) return
+  const app = apps[appId as AppId]
+  if (!app.singlePerProject) return
+  const existing = Object.values(state.instances).find(
+    (row) =>
+      row.appId === appId &&
+      row.phase !== 'idle' &&
+      (!row.session || row.session.folder === state.settings.driveFolder)
+  )
+  if (existing)
+    return `此项目已有 ${app.name} 实例 #${existing.id.slice(-6)}，请使用或先停止该实例。`
+  return undefined
 }
 export function downloadTargets(state: State) {
   return Object.values(state.instances).flatMap(({ appId, label, phase, session }) =>

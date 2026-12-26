@@ -377,7 +377,7 @@ function InstanceCard({
           <div className="note">
             <div>
               {force
-                ? '将中断此实例的下载和生成，跳过 Google Drive 同步并直接释放实例。未同步的文件可能丢失。其他实例不受影响。'
+                ? '将中断此实例的所有任务，跳过 Google Drive 同步并直接释放实例。未同步的文件可能丢失。其他实例不受影响。'
                 : confirm === 'restart'
                   ? '保留当前实例和云盘挂载，继续计费。' + view.restartHint
                   : '只释放所选实例，其他实例继续运行。已挂载的云盘将在释放前同步。'}
@@ -493,7 +493,7 @@ export function Dashboard({ gotoDownloads, ...props }: ViewProps & { gotoDownloa
                 清除筛选
               </button>
             ) : (
-              <p>点击「新建实例」选择应用和硬件，可同时运行多个实例。</p>
+              <p>点击「新建实例」启动 ComfyUI 或 AI Toolkit。</p>
             )}
           </div>
         )}

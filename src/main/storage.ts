@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { hardware, defaults, type Session, type Settings } from '../shared/types'
-import { appIds } from '../shared/apps'
+import { appIds, outputPath } from '../shared/apps'
 import { appSchemas, type Application } from './apps'
 
 export function part(s: string): boolean {
@@ -34,7 +34,10 @@ export function checkPath(
     throw Error('请输入相对目录和独立文件名，不要包含隐藏路径或 ..。')
   if (destination === 'file' && (dirs[0] || name).toLowerCase() === 'metadata')
     throw Error('metadata 是项目索引目录，请选择其他位置。')
-  if (destination === 'model' && ['models', 'comfy-colab'].includes(dirs[0].toLowerCase()))
+  if (
+    destination === 'model' &&
+    ['models', defaults.driveFolder.toLowerCase(), 'comfy-colab'].includes(dirs[0].toLowerCase())
+  )
     throw Error('请输入 models 下的相对目录和独立文件名，不要包含 models/、隐藏路径或 ..。')
 }
 export const configSchema = z.object({
@@ -87,10 +90,7 @@ const sessionSchema = z.object({
   since: z.number(),
   folder: z.string().refine(part),
   mounted: z.boolean(),
-  output: z
-    .string()
-    .regex(/^output\/[a-zA-Z0-9_-]+$/)
-    .optional()
+  output: z.string().regex(outputPath).optional()
 })
 const sessionsSchema = z.object({
   instances: z

@@ -1,3 +1,4 @@
+import { outputPath } from '../shared/apps'
 import {
   isDownloading,
   type InstanceState,
@@ -156,17 +157,18 @@ export class AppRuntime {
         this.log('正在准备运行环境。')
         const output = await this.studio.cli.exec(
           current.name,
-          { start: this.app.script },
+          { start: this.app.script, timeoutSeconds: this.app.timeoutSeconds },
           this.app.launchOptions(current, settings, restart),
           {
             signal,
             onLine: (line) => {
               const warning = this.app.warning?.(line)
+              const output = line.match(/^STUDIO_OUTPUT (.+)$/)?.[1]
               if (line.startsWith('STUDIO_DISK ')) {
                 const [, total, free] = line.split(' ')
                 this.disk = { disk: +total, diskFree: +free }
-              } else if (/^STUDIO_OUTPUT output\/[a-zA-Z0-9_-]+$/.test(line)) {
-                current.output = line.slice('STUDIO_OUTPUT '.length)
+              } else if (output && outputPath.test(output)) {
+                current.output = output
                 this.studio.persistSessions()
               } else if (warning) {
                 this.update({ warning: scrub(warning) })

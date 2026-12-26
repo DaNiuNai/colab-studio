@@ -283,6 +283,9 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(len(list((self.home / "metadata" / "models").glob("*.json"))), 1)
 
     def test_invalid_directory_html_and_checksum_cannot_write_a_file(self):
+        for folder in ["ColabStudio/models", "Comfy-Colab/models"]:
+            with self.assertRaises(ValueError):
+                self.fetch(folder, "example.pt", "model")
         for folder in ["../escape", "/root", "a//b", ".hidden", "metadata/models", "a\\b"]:
             with self.assertRaises(ValueError):
                 self.fetch(folder, "example.txt")

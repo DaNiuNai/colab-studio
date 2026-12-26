@@ -191,7 +191,7 @@ export class Cli {
   }
   async exec(
     name: string,
-    script: { start: string } | 'stop' | 'index' | 'download',
+    script: { start: string; timeoutSeconds?: number } | 'stop' | 'index' | 'download',
     options: object,
     opts: RunOptions = {}
   ): Promise<string> {
@@ -206,7 +206,7 @@ export class Cli {
       ')\n' +
       prelude +
       read(starting ? script.start : script)
-    const timeout = script === 'download' ? 1800 : starting ? 1200 : 180
+    const timeout = script === 'download' ? 1800 : starting ? (script.timeoutSeconds ?? 1200) : 180
     return this.run(['exec', '-s', name, '--timeout', String(timeout)], {
       input,
       timeout: script === 'download' ? 6 * 3600000 : (timeout + 30) * 1000,
